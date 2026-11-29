@@ -1,40 +1,172 @@
 import { motion } from 'framer-motion';
+import { HiLocationMarker, HiBriefcase, HiCurrencyDollar, HiExternalLink } from 'react-icons/hi';
 
-export default function JobCard({ job, index = 0 }) {
+/**
+ * Validates whether a string is a safe external HTTP or HTTPS URL.
+ * @param {string} url - Target URL to validate
+ * @returns {boolean} True if valid web URL
+ */
+function isValidWebUrl(url) {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  return /^https?:\/\/[^\s$.?#].[^\s]*$/i.test(trimmed);
+}
+
+export default function JobCard({ job, index = 0, onViewDetails }) {
+  if (!job || typeof job !== 'object') return null;
+
+  const title = job.title || 'Untitled Role';
+  const company = job.company || 'Confidential Company';
+  const logo = job.companyLogo || job.logo || '💼';
+  const location = job.location || 'Location Not Specified';
+  const jobType = job.jobType || job.type || 'Full-time';
+  const workMode = job.workMode || null;
+  const category = job.category || null;
+
+  // Seniority / Experience
+  const expLevel = job.experience?.level;
+  const minYears = typeof job.experience?.min === 'number' ? job.experience.min : null;
+
+  // Salary format (only when actual data exists)
+  let salaryText = null;
+  if (job.salary?.display && typeof job.salary.display === 'string' && job.salary.display.trim()) {
+    salaryText = job.salary.display.trim();
+  } else if (typeof job.salary?.min === 'number') {
+    const currency = job.salary?.currency || 'USD';
+    const minStr = job.salary.min.toLocaleString();
+    const maxStr = typeof job.salary?.max === 'number' ? job.salary.max.toLocaleString() : null;
+    salaryText = maxStr ? `${currency} ${minStr} - ${maxStr}` : `${currency} ${minStr}+`;
+  }
+
+  // Skills: use requiredSkills from backend Job model with fallback to skills
+  const skillsList = Array.isArray(job.requiredSkills) && job.requiredSkills.length > 0
+    ? job.requiredSkills
+    : Array.isArray(job.skills)
+    ? job.skills
+    : [];
+
+  // Match score: only display if genuine calculated score is present
+  const matchScore = typeof job.matchPercentage === 'number'
+    ? job.matchPercentage
+    : typeof job.matchPercent === 'number'
+    ? job.matchPercent
+    : null;
+
+  // Application URL verification
+  const hasValidApplicationUrl = isValidWebUrl(job.applicationUrl);
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 20 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ delay: index * 0.1, duration: 0.3 }}
-      className="glass-card p-5"
+      transition={{ delay: Math.min(index * 0.05, 0.4), duration: 0.3 }}
+      className="glass-card p-5 flex flex-col justify-between h-full"
     >
-      <div className="flex items-start justify-between mb-3">
-        <div className="flex items-center gap-3">
-          <span className="text-3xl">{job.logo}</span>
-          <div>
-            <h3 className="font-heading font-bold text-slate-200">{job.title}</h3>
-            <p className="text-sm text-slate-400">{job.company}</p>
+      <div>
+        {/* Header: Logo, Title, Company & Badges */}
+        <div className="flex items-start justify-between gap-3 mb-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="text-3xl flex-shrink-0" aria-hidden="true">
+              {logo}
+            </span>
+            <div className="min-w-0">
+              <h3 className="font-heading font-bold text-slate-200 text-base leading-snug truncate">
+                {title}
+              </h3>
+              <p className="text-sm text-slate-400 truncate">{company}</p>
+            </div>
           </div>
+
+          {/* Dynamic badge: Match % if present, otherwise Category */}
+          {matchScore !== null ? (
+            <span className="badge bg-gradient-to-r from-primary-500/20 to-cyan-500/20 text-cyan-400 font-bold px-3 py-1 flex-shrink-0">
+              {matchScore}% Match
+            </span>
+          ) : category ? (
+            <span className="badge-cyan badge capitalize flex-shrink-0">
+              {category}
+            </span>
+          ) : null}
         </div>
-        <span className="badge bg-gradient-to-r from-primary-500/20 to-cyan-500/20 text-cyan-400 font-bold px-3 py-1">
-          {job.matchPercent}% Match
-        </span>
+
+        {/* Metadata items */}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs text-slate-400 mb-3">
+          <span className="inline-flex items-center gap-1">
+            <HiLocationMarker className="text-slate-500" aria-hidden="true" />
+            {location}
+          </span>
+          <span className="inline-flex items-center gap-1">
+            <HiBriefcase className="text-slate-500" aria-hidden="true" />
+            {jobType}
+            {workMode ? ` • ${workMode}` : ''}
+          </span>
+          {expLevel && (
+            <span className="badge bg-dark-300 text-slate-300 capitalize text-[10px] px-2 py-0.5">
+              {expLevel} {minYears !== null ? `(${minYears}+ yrs)` : ''}
+            </span>
+          )}
+          {salaryText && (
+            <span className="inline-flex items-center gap-1 text-emerald-400 font-medium">
+              <HiCurrencyDollar aria-hidden="true" />
+              {salaryText}
+            </span>
+          )}
+        </div>
+
+        {/* Short description preview if available */}
+        {(job.shortDescription || job.description) && (
+          <p className="text-xs text-slate-400 mb-3 line-clamp-2 leading-relaxed">
+            {job.shortDescription || job.description}
+          </p>
+        )}
+
+        {/* Required Skills Badges */}
+        {skillsList.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 mb-4">
+            {skillsList.slice(0, 4).map((skill) => (
+              <span key={skill} className="badge-blue badge text-[11px]">
+                {skill}
+              </span>
+            ))}
+            {skillsList.length > 4 && (
+              <span className="badge bg-dark-300 text-slate-400 text-[10px]">
+                +{skillsList.length - 4} more
+              </span>
+            )}
+          </div>
+        )}
       </div>
 
-      <div className="flex items-center gap-4 text-xs text-slate-500 mb-3">
-        <span>📍 {job.location}</span>
-        <span>💼 {job.type}</span>
-      </div>
+      {/* Action Buttons */}
+      <div className="flex items-center gap-2 pt-3 border-t border-white/5 mt-auto">
+        <button
+          type="button"
+          onClick={() => onViewDetails?.(job)}
+          className="flex-1 btn-outline text-xs !py-2 text-center"
+        >
+          View Details
+        </button>
 
-      <div className="flex flex-wrap gap-1.5 mb-4">
-        {job.skills?.map((skill) => (
-          <span key={skill} className="badge-blue badge">{skill}</span>
-        ))}
-      </div>
-
-      <div className="flex gap-2">
-        <button className="flex-1 btn-outline text-sm !py-2">View Details</button>
-        <button className="flex-1 btn-primary text-sm !py-2">Apply Now</button>
+        {hasValidApplicationUrl ? (
+          <a
+            href={job.applicationUrl.trim()}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="flex-1 btn-primary text-xs !py-2 text-center inline-flex items-center justify-center gap-1"
+          >
+            Apply Now
+            <HiExternalLink className="text-sm" aria-hidden="true" />
+          </a>
+        ) : (
+          <button
+            type="button"
+            disabled
+            className="flex-1 btn-outline opacity-40 cursor-not-allowed text-xs !py-2 text-slate-500 text-center"
+            title="External application link is unavailable for this listing"
+          >
+            Apply N/A
+          </button>
+        )}
       </div>
     </motion.div>
   );
