@@ -2426,5 +2426,102 @@ Total Tests: 33 | Passed: 33 | Failed: 0 (100% Pass Rate)
   - [`ResuPrep_Audit_Report.md`](ResuPrep_Audit_Report.md) (Appended Checkpoint 6 documentation).
 
 #### 6. Next Step
-- **Next Checkpoint:** Phase 5 — Checkpoint 7: Job Matcher UI Integration (`frontend/src/pages/Jobs.jsx`, `frontend/src/components/JobCard.jsx`).
+- **Next Checkpoint:** Phase 5 — Checkpoint 7: Jobs Listing UI Integration (Completed).
+
+---
+
+### Phase 5 — Checkpoint 7: Jobs Listing UI Integration
+
+**Status:** Completed  
+**Date:** 2026-11-26  
+**Objective:** Replace hardcoded static `mockJobs` in the frontend UI with live backend data from `getJobsApi`, adapt `JobCard.jsx` to the Mongoose Job model schema, implement search debouncing, category filtering, pagination, loading skeletons, error retry, empty states, and an accessible Job Details modal.
+
+---
+
+#### 1. Implementation Summary
+
+##### A. Component Modernization (`frontend/src/components/JobCard.jsx`)
+- **Schema Adaptation:** Fully wired to backend Job model properties: `title`, `company`, `companyLogo` (or fallback emoji), `location`, `jobType`, `workMode`, `experience.level`, `salary`, `category`, `requiredSkills`, and `applicationUrl`.
+- **Null Safety & Resilience:** Designed to handle partial or missing fields cleanly without throwing runtime exceptions.
+- **Honest Salary Rendering:** Displays formatted salary only when `job.salary.display` exists or numeric `job.salary.min` is present. If absent, the salary badge is cleanly omitted without fabricating numbers.
+- **Honest Match Percentage:** Match badge is displayed only if genuine calculated match score (`job.matchPercentage` or `job.matchPercent`) is provided as a number; otherwise falls back gracefully to a category badge.
+- **Safe External Apply Action:** Implemented `isValidWebUrl` validator to verify external links start with `http://` or `https://`. Valid URLs render as safe anchors (`target="_blank" rel="noopener noreferrer"`). When absent or invalid, renders a disabled button labeled `"Apply N/A"` without fabricating fake destinations.
+- **Interactive Details Trigger:** Connected `"View Details"` button to `onViewDetails(job)` callback prop.
+
+##### B. Page Modernization (`frontend/src/pages/Jobs.jsx`)
+- **API Integration:** Dispatches requests exclusively through `getJobsApi` from `../api/jobs.js`. Completely eliminated direct `fetch`/`axios` and `localStorage` dependencies.
+- **Static Mock Data Elimination:** Removed hardcoded `mockJobs` array, random array shuffle, and fabricated match scores.
+- **Debounced Search:** Implemented 350ms debounced search with an instant clear button (`HiX`).
+- **Category Filter Tabs:** Aligned category filters strictly to backend Job model enum values: `'all'`, `'tech'`, `'data'`, `'design'`, `'product'`, `'business'`, `'devops'`.
+- **Pagination Controls:** Full pagination integration tracking `page`, `limit`, `total`, and `pages`. Automatically resets to page 1 upon search query or category filter modification.
+- **Lifecycle UI States:**
+  - **Loading:** Responsive 6-card pulsing skeleton grid (`animate-pulse`).
+  - **Error:** Centered glass card detailing the failure message with an actionable `"Try Again"` retry button.
+  - **Empty:** Context-aware empty state differentiating between empty search/category queries and an empty database catalogue, featuring a `"Clear Filters"` button.
+- **Accessible Job Details Modal:** Built interactive modal with Framer Motion (`AnimatePresence`):
+  - Renders complete job description, responsibilities bullet points, qualifications bullet points, required and preferred skill badges, and metadata.
+  - Implemented keyboard accessibility (`Escape` key dismiss listener) and backdrop click dismiss.
+  - Verified safe Apply URL forwarding with security attributes.
+
+---
+
+#### 2. Verification and Quality Assurance
+
+##### A. Checkpoint 7 Verification Suite (`backend/scripts/verify_jobs_ui_checkpoint7.js`)
+An automated test suite comprising 19 targeted assertions was built and executed against a live Express server and MongoDB database:
+```text
+===================================================================
+   RESUPREP - PHASE 5 CHECKPOINT 7: JOBS LISTING UI VERIFICATION   
+===================================================================
+
+[TEST 01] ✅ PASS: Jobs.jsx uses getJobsApi via frontend service layer (no direct fetch/axios)
+[TEST 02] ✅ PASS: Elimination of static mockJobs array, Math.random, and localStorage in Jobs.jsx
+[TEST 03] ✅ PASS: Category filters match backend Job model enum values
+[TEST 04] ✅ PASS: Search debouncing and search input clear/reset mechanism
+[TEST 05] ✅ PASS: Pagination controls and state tracking in Jobs.jsx
+[TEST 06] ✅ PASS: Loading skeleton, error state with retry, and empty state in Jobs.jsx
+[TEST 07] ✅ PASS: Job Details modal integration with keyboard Esc listener & comprehensive job fields
+[TEST 08] ✅ PASS: JobCard.jsx adapts to backend Job model schema fields
+[TEST 09] ✅ PASS: JobCard renders salary only when genuine salary data exists
+[TEST 10] ✅ PASS: JobCard renders match percentage badge only when numeric score is present
+[TEST 11] ✅ PASS: JobCard validates applicationUrl with safe target="_blank" rel="noopener noreferrer" and disabled fallback
+[TEST 12] ✅ PASS: Unit test: isValidWebUrl safely accepts HTTP/HTTPS and rejects malicious/empty values
+[TEST 13] ✅ PASS: Unit test: formatSalary handles display string, min/max range, min-only, and null safely
+[TEST 14] ✅ PASS: Unit test: Minimal/missing job fields handled gracefully without exceptions
+[TEST 15] ✅ PASS: Live Backend API: GET /api/v1/jobs returns catalogue and pagination
+[TEST 16] ✅ PASS: Live Backend API: GET /api/v1/jobs?category=tech correctly filters category
+[TEST 17] ✅ PASS: Live Backend API: GET /api/v1/jobs?search=engineer returns relevant matches
+[TEST 18] ✅ PASS: Live Backend API: Pagination parameters limit=2 and page=1 work accurately
+[TEST 19] ✅ PASS: Live Backend API: GET /api/v1/jobs/:id returns complete job detail for modal
+
+===================================================================
+   CHECKPOINT 7 VERIFICATION RESULTS: 19/19 PASSED
+===================================================================
+```
+
+##### B. Frontend Production Build
+- Executed `npm run build` in `frontend/`.
+- Result: **Passed cleanly (`built in 29.04s`)** with zero syntax errors, type errors, or bundle regressions. Emitted `dist/assets/Jobs-B5AQNwJW.js` (17.00 kB).
+
+##### C. Regression Verification
+- **Checkpoint 6 Frontend Job API Service:** 33/33 tests passed (`test:job-api-service`).
+- **Checkpoint 5 Backend Job Controller & Matching API:** 43/43 tests passed (`test:job-api`).
+- **Total Suite Passing Rate:** 100% (95/95 across Checkpoints 5, 6, and 7).
+
+---
+
+#### 3. Files Created and Modified
+- **Created:**
+  - [`backend/scripts/verify_jobs_ui_checkpoint7.js`](backend/scripts/verify_jobs_ui_checkpoint7.js) (19-assertion automated Jobs listing UI test suite).
+- **Modified:**
+  - [`frontend/src/components/JobCard.jsx`](frontend/src/components/JobCard.jsx) (Rewritten to adapt to Mongoose Job schema, honest salary, honest match percentage, safe apply URL, and view details trigger).
+  - [`frontend/src/pages/Jobs.jsx`](frontend/src/pages/Jobs.jsx) (Rewritten with live `getJobsApi` integration, debounced search, category filters, pagination, skeleton/error/empty states, and accessible details modal).
+  - [`backend/package.json`](backend/package.json) (Added `"test:jobs-ui": "node scripts/verify_jobs_ui_checkpoint7.js"`).
+  - [`ResuPrep_Audit_Report.md`](ResuPrep_Audit_Report.md) (Documented Checkpoint 7 completion).
+
+---
+
+#### 4. Next Step
+- **Next Checkpoint:** Phase 5 — Checkpoint 8: Remove Legacy Mock Data & Finalize Phase 5 E2E Verification.
+
 
