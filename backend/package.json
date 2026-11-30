@@ -11,7 +11,8 @@
     "test:job-matcher": "node scripts/verify_job_matcher_checkpoint4.js",
     "test:job-api": "node scripts/verify_job_api_checkpoint5.js",
     "test:job-api-service": "node scripts/verify_job_api_service_checkpoint6.js",
-    "test:jobs-ui": "node scripts/verify_jobs_ui_checkpoint7.js"
+    "test:jobs-ui": "node scripts/verify_jobs_ui_checkpoint7.js",
+    "test:job-matching-ui": "node scripts/verify_job_matching_ui_checkpoint8.js"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
