@@ -1,5 +1,12 @@
 import { motion } from 'framer-motion';
-import { HiLocationMarker, HiBriefcase, HiCurrencyDollar, HiExternalLink } from 'react-icons/hi';
+import {
+  HiLocationMarker,
+  HiBriefcase,
+  HiCurrencyDollar,
+  HiExternalLink,
+  HiSparkles,
+  HiRefresh,
+} from 'react-icons/hi';
 
 /**
  * Validates whether a string is a safe external HTTP or HTTPS URL.
@@ -12,7 +19,15 @@ function isValidWebUrl(url) {
   return /^https?:\/\/[^\s$.?#].[^\s]*$/i.test(trimmed);
 }
 
-export default function JobCard({ job, index = 0, onViewDetails }) {
+export default function JobCard({
+  job,
+  index = 0,
+  onViewDetails,
+  onMatch,
+  isMatching = false,
+  matchResult = null,
+  hasSelectedResume = false,
+}) {
   if (!job || typeof job !== 'object') return null;
 
   const title = job.title || 'Untitled Role';
@@ -45,8 +60,11 @@ export default function JobCard({ job, index = 0, onViewDetails }) {
     ? job.skills
     : [];
 
-  // Match score: only display if genuine calculated score is present
-  const matchScore = typeof job.matchPercentage === 'number'
+  // Match score: display calculated match result if available, or static job matchPercentage if present
+  const calculatedScore = matchResult?.matchPercentage;
+  const matchScore = typeof calculatedScore === 'number'
+    ? calculatedScore
+    : typeof job.matchPercentage === 'number'
     ? job.matchPercentage
     : typeof job.matchPercent === 'number'
     ? job.matchPercent
@@ -147,12 +165,49 @@ export default function JobCard({ job, index = 0, onViewDetails }) {
           View Details
         </button>
 
+        {onMatch && (
+          <button
+            type="button"
+            onClick={() => onMatch(job)}
+            disabled={isMatching}
+            className={`flex-1 text-xs !py-2 text-center inline-flex items-center justify-center gap-1.5 transition-all rounded-lg font-medium ${
+              matchResult
+                ? 'bg-gradient-to-r from-cyan-500/20 to-primary-500/20 text-cyan-300 border border-cyan-500/30 hover:bg-cyan-500/30'
+                : 'btn-primary'
+            } disabled:opacity-50 disabled:cursor-not-allowed`}
+            title={
+              !hasSelectedResume
+                ? 'Select a resume first to calculate match'
+                : matchResult
+                ? 'View detailed match breakdown or recalculate'
+                : 'Match your active resume against this job'
+            }
+          >
+            {isMatching ? (
+              <>
+                <HiRefresh className="animate-spin text-sm" aria-hidden="true" />
+                <span>Matching...</span>
+              </>
+            ) : matchResult ? (
+              <>
+                <HiSparkles className="text-sm text-cyan-400" aria-hidden="true" />
+                <span>{matchResult.matchPercentage}% Match</span>
+              </>
+            ) : (
+              <>
+                <HiSparkles className="text-sm" aria-hidden="true" />
+                <span>Match</span>
+              </>
+            )}
+          </button>
+        )}
+
         {hasValidApplicationUrl ? (
           <a
             href={job.applicationUrl.trim()}
             target="_blank"
             rel="noopener noreferrer"
-            className="flex-1 btn-primary text-xs !py-2 text-center inline-flex items-center justify-center gap-1"
+            className="flex-1 btn-outline text-xs !py-2 text-center inline-flex items-center justify-center gap-1 hover:text-primary-400 hover:border-primary-400/50"
           >
             Apply Now
             <HiExternalLink className="text-sm" aria-hidden="true" />
