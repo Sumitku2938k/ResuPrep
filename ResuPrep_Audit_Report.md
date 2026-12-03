@@ -2522,6 +2522,136 @@ An automated test suite comprising 19 targeted assertions was built and executed
 ---
 
 #### 4. Next Step
-- **Next Checkpoint:** Phase 5 — Checkpoint 8: Remove Legacy Mock Data & Finalize Phase 5 E2E Verification.
+- **Next Checkpoint:** Phase 5 — Checkpoint 8: Resume Selection & Job Matching UI Integration (Completed).
+
+---
+
+### Phase 5 — Checkpoint 8: Resume Selection & Job Matching UI Integration
+
+**Status:** Completed  
+**Date:** 2026-11-30  
+**Objective:** Implement the complete Resume Selection and Job Matching UI inside `frontend/src/pages/Jobs.jsx` and `frontend/src/components/JobCard.jsx`, allowing authenticated users to match their saved resumes against live catalogue jobs and custom pasted job descriptions using the deterministic matching service.
+
+---
+
+#### 1. Roadmap Alignment Notice
+In earlier planning revisions, Checkpoint 8 was tentatively labeled for legacy cleanup and E2E verification. As authorized in the Phase 5 roadmap expansion, Checkpoint 8 was explicitly scoped to **Resume Selection & Job Matching UI Integration**, while legacy mock data cleanup and full Phase 5 E2E verification are scheduled for **Checkpoint 9**.
+
+---
+
+#### 2. Implementation Summary
+
+##### A. Resume Selection System (`frontend/src/pages/Jobs.jsx`)
+- **Data Source:** Wired directly to `getResumesApi()` from `frontend/src/api/builder.js`. Authenticated user's saved `ResumeBuilder` documents from MongoDB serve as the primary source of truth.
+- **State Management:** Handled purely in React state (`savedResumes`, `resumesLoading`, `resumesError`, `selectedResumeId`). Zero persistence in `localStorage`.
+- **Metadata Preview:** Displays active resume title, template name, last updated date, and up to 5 skill preview badges without exposing sensitive PII (phone numbers, personal email, street address).
+- **Lifecycle UI States:**
+  - **Unauthenticated:** Clear prompt explaining that authentication is required to match resumes, with a direct CTA to `/login`.
+  - **Loading:** Pulsing skeleton bar while resumes are fetched.
+  - **Error:** Descriptive error alert with an actionable `"Retry"` button.
+  - **Empty State:** When the user has 0 saved resumes, renders a clear callout explaining that a saved resume is required, accompanied by a prominent CTA button navigating to `/builder`.
+
+##### B. Catalogue Job Matching Flow (`frontend/src/components/JobCard.jsx` & `Jobs.jsx`)
+- **Card-Level Match Action:** Integrated a `"Match"` action button into each `JobCard`.
+- **Validation Guard:** Requires an active resume before matching. If no resume is selected, guides the user with actionable notifications.
+- **Per-Job Loading & Concurrency Control:** Tracks `matchingJobId` in React state. Displays a localized spinner (`"Matching..."`) on the target card while preventing duplicate concurrent requests.
+- **API Dispatch:** Calls `matchJobApi({ resumeId, jobId })` from `frontend/src/api/jobs.js`.
+- **In-Memory Results Mapping:** Stores match results in React state (`jobMatchResults[job._id]`). Updates the card badge dynamically to `{score}% Match` and allows one-click access to view results.
+
+##### C. Pasted Job Description Matching Flow (`frontend/src/pages/Jobs.jsx`)
+- **Dedicated View Mode:** Implemented tab navigation toggle between `"Job Catalogue"` and `"Match Custom JD"`.
+- **Form Controls:**
+  - Optional Job Title input (`pastedTitle`).
+  - Required Job Description textarea (`pastedJd`) with dynamic character counter (`{count} / 10,000`).
+- **Frontend Validation:**
+  - Active resume selected.
+  - Non-empty text (trimmed).
+  - Minimum length: 20 characters (`MIN_JD_LENGTH`).
+  - Maximum length: 10,000 characters (`MAX_JD_LENGTH`).
+- **Resilience:** Preserves user inputs upon request errors so text does not need to be re-entered.
+- **Edge Status Handling:** Gracefully handles backend responses with `no-skills-found` (0% match, guidance banner) and `insufficient-job-skills`.
+- **API Dispatch:** Calls `matchPastedJdApi({ resumeId, jobDescription, jobTitle })` from `frontend/src/api/jobs.js`.
+
+##### D. Comprehensive Match Results Modal (`frontend/src/pages/Jobs.jsx`)
+- Accessible modal built with Framer Motion (`AnimatePresence`), backdrop dismiss, and keyboard `Escape` listener.
+- **Prominent Score Indicator:** Dynamic circular badge styled with threshold colors (emerald for $\ge 75\%$, cyan for $\ge 50\%$, amber for $< 50\%$).
+- **Formula Breakdown:** Visualizes the deterministic formula (75% Required Skills + 25% Preferred Skills) with match counts, percentages, and progress bars.
+- **Experience Alignment:** Displays candidate years vs. required years with alignment status badges (`match`, `mismatch`, `unspecified`).
+- **Skills Comparison Grid:** Categorizes matched required skills (green), missing required skills (red), matched preferred skills (cyan), missing preferred skills (slate), and partial skill overlaps.
+- **Deterministic Disclaimer:** Prominently displays: `* Disclaimer: This match score is computed deterministically using standard skill taxonomies and experience alignment. It does not guarantee interview shortlisting or employment offers.`
+
+---
+
+#### 3. Automated Verification and Regression Results
+
+##### A. Checkpoint 8 Verification Suite (`backend/scripts/verify_job_matching_ui_checkpoint8.js`)
+Executed 16 targeted tests against a live Express server and MongoDB database:
+```text
+===================================================================
+ RESUPREP - PHASE 5 CHECKPOINT 8: RESUME MATCHING UI VERIFICATION  
+===================================================================
+
+[TEST 01] ✅ PASS: Jobs.jsx imports and calls getResumesApi from builder API service
+[TEST 02] ✅ PASS: Jobs.jsx imports matchJobApi and matchPastedJdApi from jobs API service
+[TEST 03] ✅ PASS: Jobs.jsx integrates with authentication to scope resume matching
+[TEST 04] ✅ PASS: Architectural integrity: No direct axios/fetch, no localStorage, no Math.random()
+[TEST 05] ✅ PASS: Resume selection state management with empty-state CTA to /builder
+[TEST 06] ✅ PASS: Per-job matching state tracking with duplicate request prevention
+[TEST 07] ✅ PASS: Pasted JD matching state with frontend length validation (20 - 10,000 chars)
+[TEST 08] ✅ PASS: Comprehensive Match Results Modal with formula breakdown & skill categorization
+[TEST 09] ✅ PASS: Non-employment deterministic disclaimer present in Match Modal
+[TEST 10] ✅ PASS: Graceful status handling for no-skills-found and insufficient-job-skills
+[TEST 11] ✅ PASS: JobCard.jsx accepts onMatch, handles isMatching spinner, and displays match score
+[TEST 12] ✅ PASS: Unit test: Client-side pasted JD validation correctly validates length & resume requirement
+[TEST 13] ✅ PASS: Live Backend API: GET /api/v1/builder retrieves authenticated user saved resumes
+[TEST 14] ✅ PASS: Live Backend API: POST /api/v1/jobs/match returns deterministic match and skill breakdown
+[TEST 15] ✅ PASS: Live Backend API: POST /api/v1/jobs/match-pasted extracts skills and returns match score
+[TEST 16] ✅ PASS: Live Backend API: POST /api/v1/jobs/match-pasted correctly handles "no-skills-found" status
+
+===================================================================
+   CHECKPOINT 8 VERIFICATION RESULTS: 16/16 PASSED
+===================================================================
+```
+
+##### B. Full Phase 5 Regression Test Results
+- **Checkpoint 5 (Job Controller & Routes API):** 43/43 tests passed (`npm run test:job-api`).
+- **Checkpoint 6 (Frontend Job API Service):** 33/33 tests passed (`npm run test:job-api-service`).
+- **Checkpoint 7 (Jobs Listing UI Integration):** 19/19 tests passed (`npm run test:jobs-ui`).
+- **Checkpoint 8 (Resume Selection & Matching UI):** 16/16 tests passed (`npm run test:job-matching-ui`).
+- **Total Phase 5 Test Suite Pass Rate:** **100% (111/111 tests passed)**.
+
+##### C. Frontend Production Build
+- Executed `npm run build` in `frontend/`.
+- **Result:** Successfully built in 46.65s (`Jobs-BeJGD_c9.js` 42.15 kB) with zero lint errors, syntax issues, or bundle breakages.
+
+---
+
+#### 4. Files Created and Modified
+- **Created:**
+  - [`backend/scripts/verify_job_matching_ui_checkpoint8.js`](backend/scripts/verify_job_matching_ui_checkpoint8.js) (16-assertion automated verification test suite).
+- **Modified:**
+  - [`frontend/src/components/JobCard.jsx`](frontend/src/components/JobCard.jsx) (Added `onMatch`, `isMatching`, `matchResult`, and `hasSelectedResume` props with interactive action buttons and badges).
+  - [`frontend/src/pages/Jobs.jsx`](frontend/src/pages/Jobs.jsx) (Integrated resume selection via `getResumesApi`, catalogue matching via `matchJobApi`, pasted JD matching via `matchPastedJdApi`, and Match Results modal).
+  - [`backend/package.json`](backend/package.json) (Added `"test:job-matching-ui": "node scripts/verify_job_matching_ui_checkpoint8.js"`).
+  - [`ResuPrep_Audit_Report.md`](ResuPrep_Audit_Report.md) (Appended Checkpoint 8 implementation and verification report).
+
+---
+
+#### 5. Updated Phase 5 Roadmap
+- **Checkpoint 1:** Backend & Frontend Audit (Completed)
+- **Checkpoint 2:** Matching Architecture & Algorithm Design (Completed)
+- **Checkpoint 3:** Job Model & Seed Data (Completed)
+- **Checkpoint 4:** Resume Skill Extraction & Deterministic Matching Service (Completed)
+- **Checkpoint 5:** Job APIs, Controllers & Routes (Completed)
+- **Checkpoint 6:** Frontend Job API Service Layer (Completed)
+- **Checkpoint 7:** Jobs Listing UI Integration (Completed)
+- **Checkpoint 8:** Resume Selection & Job Matching UI Integration (Completed)
+- **Checkpoint 9:** Remove Legacy Mock Data & Finalize Phase 5 E2E Verification (Next)
+
+---
+
+#### 6. Next Step
+- **Next Checkpoint:** Phase 5 — Checkpoint 9: Remove Legacy Mock Data & Finalize Phase 5 E2E Verification.
+
 
 
