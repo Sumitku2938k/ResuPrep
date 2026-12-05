@@ -99,9 +99,14 @@ async function runCheckpoint8Verification() {
       // 1. Static Source Code Inspection
       const jobsJsxPath = path.resolve(__dirname, '../../frontend/src/pages/Jobs.jsx');
       const jobCardJsxPath = path.resolve(__dirname, '../../frontend/src/components/JobCard.jsx');
+      const modalJsxPath = path.resolve(__dirname, '../../frontend/src/components/MatchResultModal.jsx');
+      const helpersJsPath = path.resolve(__dirname, '../../frontend/src/utils/matchResultHelpers.js');
 
       const jobsContent = fs.readFileSync(jobsJsxPath, 'utf-8');
       const cardContent = fs.readFileSync(jobCardJsxPath, 'utf-8');
+      const modalContent = fs.existsSync(modalJsxPath) ? fs.readFileSync(modalJsxPath, 'utf-8') : '';
+      const helpersContent = fs.existsSync(helpersJsPath) ? fs.readFileSync(helpersJsPath, 'utf-8') : '';
+      const combinedMatchUiContent = `${jobsContent}\n${modalContent}\n${helpersContent}`;
 
       // TEST 01: Resume Builder Service Import
       const importsGetResumesApi =
@@ -167,16 +172,17 @@ async function runCheckpoint8Verification() {
       );
 
       // TEST 06: Per-Job Matching State & Duplicate Request Prevention
-      const tracksMatchingJobId =
-        jobsContent.includes('matchingJobId') &&
-        jobsContent.includes('setMatchingJobId');
+      const tracksMatchingJob =
+        (jobsContent.includes('matchingJobKeys') && jobsContent.includes('setMatchingJobKeys')) ||
+        (jobsContent.includes('matchingJobId') && jobsContent.includes('setMatchingJobId'));
       const preventsDuplicateMatch =
+        jobsContent.includes('matchingJobKeys[cacheKey]') ||
         jobsContent.includes('matchingJobId === job._id');
       record(
         6,
         'Per-job matching state tracking with duplicate request prevention',
-        tracksMatchingJobId && preventsDuplicateMatch,
-        `Tracks matchingJobId: ${tracksMatchingJobId}, Prevents duplicates: ${preventsDuplicateMatch}`
+        tracksMatchingJob && preventsDuplicateMatch,
+        `Tracks per-job matching state: ${tracksMatchingJob}, Prevents duplicates: ${preventsDuplicateMatch}`
       );
 
       // TEST 07: Pasted JD Matching State & Bounds Validation
@@ -197,13 +203,14 @@ async function runCheckpoint8Verification() {
       // TEST 08: Match Results Modal Integration
       const hasMatchModal =
         jobsContent.includes('activeMatchModal') &&
-        jobsContent.includes('setActiveMatchModal');
+        jobsContent.includes('setActiveMatchModal') &&
+        jobsContent.includes('<MatchResultModal');
       const rendersBreakdown =
-        jobsContent.includes('activeMatchModal.breakdown') &&
-        jobsContent.includes('matchedRequiredSkills') &&
-        jobsContent.includes('missingRequiredSkills');
+        combinedMatchUiContent.includes('result.breakdown') &&
+        combinedMatchUiContent.includes('matchedRequiredSkills') &&
+        combinedMatchUiContent.includes('missingRequiredSkills');
       const rendersExperience =
-        jobsContent.includes('experienceCompatibility');
+        combinedMatchUiContent.includes('experienceCompatibility');
       record(
         8,
         'Comprehensive Match Results Modal with formula breakdown & skill categorization',
@@ -213,8 +220,8 @@ async function runCheckpoint8Verification() {
 
       // TEST 09: Honest Deterministic Disclaimer in Match Modal
       const hasDisclaimer =
-        jobsContent.includes('Disclaimer') &&
-        jobsContent.includes('does not guarantee');
+        combinedMatchUiContent.includes('Disclaimer') &&
+        combinedMatchUiContent.includes('does not guarantee');
       record(
         9,
         'Non-employment deterministic disclaimer present in Match Modal',
@@ -224,8 +231,8 @@ async function runCheckpoint8Verification() {
 
       // TEST 10: Status Handling (no-skills-found & insufficient-job-skills)
       const handlesNoSkills =
-        jobsContent.includes('no-skills-found') &&
-        jobsContent.includes('insufficient-job-skills');
+        combinedMatchUiContent.includes('no-skills-found') &&
+        combinedMatchUiContent.includes('insufficient-job-skills');
       record(
         10,
         'Graceful status handling for no-skills-found and insufficient-job-skills',
