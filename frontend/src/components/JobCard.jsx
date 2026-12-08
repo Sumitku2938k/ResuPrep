@@ -6,7 +6,12 @@ import {
   HiExternalLink,
   HiSparkles,
   HiRefresh,
+  HiEye,
 } from 'react-icons/hi';
+import {
+  normalizeOverallMatchPercentage,
+  resolveMatchStatus,
+} from '../utils/matchResultHelpers.js';
 
 /**
  * Validates whether a string is a safe external HTTP or HTTPS URL.
@@ -24,6 +29,7 @@ export default function JobCard({
   index = 0,
   onViewDetails,
   onMatch,
+  onViewMatchResult,
   isMatching = false,
   matchResult = null,
   hasSelectedResume = false,
@@ -54,24 +60,36 @@ export default function JobCard({
   }
 
   // Skills: use requiredSkills from backend Job model with fallback to skills
-  const skillsList = Array.isArray(job.requiredSkills) && job.requiredSkills.length > 0
-    ? job.requiredSkills
-    : Array.isArray(job.skills)
-    ? job.skills
-    : [];
+  const skillsList =
+    Array.isArray(job.requiredSkills) && job.requiredSkills.length > 0
+      ? job.requiredSkills
+      : Array.isArray(job.skills)
+      ? job.skills
+      : [];
 
-  // Match score: display calculated match result if available, or static job matchPercentage if present
-  const calculatedScore = matchResult?.matchPercentage;
-  const matchScore = typeof calculatedScore === 'number'
-    ? calculatedScore
-    : typeof job.matchPercentage === 'number'
-    ? job.matchPercentage
-    : typeof job.matchPercent === 'number'
-    ? job.matchPercent
-    : null;
+  // Match score & status: display calculated match result if available and associated
+  const effectiveMatchStatus = matchResult ? resolveMatchStatus(matchResult) : null;
+  const calculatedScore = normalizeOverallMatchPercentage(matchResult?.matchPercentage);
+  const matchScore =
+    calculatedScore !== null
+      ? calculatedScore
+      : normalizeOverallMatchPercentage(job.matchPercentage ?? job.matchPercent);
+
+  const hasSuccessfulMatch =
+    Boolean(matchResult) && effectiveMatchStatus === 'success' && matchScore !== null;
+  const hasInsufficientMatch =
+    Boolean(matchResult) && effectiveMatchStatus !== 'success';
 
   // Application URL verification
   const hasValidApplicationUrl = isValidWebUrl(job.applicationUrl);
+
+  const handleMatchButtonClick = () => {
+    if (matchResult && onViewMatchResult) {
+      onViewMatchResult(matchResult, job);
+      return;
+    }
+    onMatch?.(job);
+  };
 
   return (
     <motion.div
@@ -95,9 +113,21 @@ export default function JobCard({
             </div>
           </div>
 
-          {/* Dynamic badge: Match % if present, otherwise Category */}
-          {matchScore !== null ? (
-            <span className="badge bg-gradient-to-r from-primary-500/20 to-cyan-500/20 text-cyan-400 font-bold px-3 py-1 flex-shrink-0">
+          {/* Dynamic badge: Match % if successful, Insufficient notice if applicable, otherwise Category */}
+          {hasInsufficientMatch ? (
+            <span className="badge bg-amber-500/15 text-amber-300 border border-amber-500/30 font-medium px-2.5 py-1 flex-shrink-0 text-[11px]">
+              No Job Skills
+            </span>
+          ) : matchScore !== null ? (
+            <span
+              className={`badge font-bold px-3 py-1 flex-shrink-0 ${
+                matchScore >= 75
+                  ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-500/30'
+                  : matchScore >= 50
+                  ? 'bg-cyan-500/15 text-cyan-300 border border-cyan-500/30'
+                  : 'bg-amber-500/15 text-amber-300 border border-amber-500/30'
+              }`}
+            >
               {matchScore}% Match
             </span>
           ) : category ? (
@@ -156,7 +186,7 @@ export default function JobCard({
       </div>
 
       {/* Action Buttons */}
-      <div className="flex items-center gap-2 pt-3 border-t border-white/5 mt-auto">
+      <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 pt-3 border-t border-white/5 mt-auto">
         <button
           type="button"
           onClick={() => onViewDetails?.(job)}
@@ -168,7 +198,7 @@ export default function JobCard({
         {onMatch && (
           <button
             type="button"
-            onClick={() => onMatch(job)}
+            onClick={handleMatchButtonClick}
             disabled={isMatching}
             className={`flex-1 text-xs !py-2 text-center inline-flex items-center justify-center gap-1.5 transition-all rounded-lg font-medium ${
               matchResult
@@ -179,7 +209,7 @@ export default function JobCard({
               !hasSelectedResume
                 ? 'Select a resume first to calculate match'
                 : matchResult
-                ? 'View detailed match breakdown or recalculate'
+                ? 'View detailed match breakdown'
                 : 'Match your active resume against this job'
             }
           >
@@ -188,10 +218,15 @@ export default function JobCard({
                 <HiRefresh className="animate-spin text-sm" aria-hidden="true" />
                 <span>Matching...</span>
               </>
-            ) : matchResult ? (
+            ) : hasSuccessfulMatch ? (
               <>
-                <HiSparkles className="text-sm text-cyan-400" aria-hidden="true" />
-                <span>{matchResult.matchPercentage}% Match</span>
+                <HiEye className="text-sm text-cyan-400" aria-hidden="true" />
+                <span>View Results</span>
+              </>
+            ) : hasInsufficientMatch ? (
+              <>
+                <HiEye className="text-sm text-amber-400" aria-hidden="true" />
+                <span>View Status</span>
               </>
             ) : (
               <>
