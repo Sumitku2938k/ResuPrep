@@ -2651,7 +2651,141 @@ Executed 16 targeted tests against a live Express server and MongoDB database:
 ---
 
 #### 6. Next Step
-- **Next Checkpoint:** Phase 5 — Checkpoint 9: Remove Legacy Mock Data & Finalize Phase 5 E2E Verification.
+- **Next Checkpoint:** Phase 5 — Checkpoint 9: Match Results & Explanation UI (Completed).
+
+---
+
+### Phase 5 — Checkpoint 9: Match Results & Explanation UI
+
+**Status:** Completed  
+**Date:** 2026-12-03  
+**Objective:** Audit and refine the Job Matcher results interface (`Jobs.jsx`, `JobCard.jsx`, `MatchResultModal.jsx`, and `matchResultHelpers.js`) so that match scores, weighted breakdowns, required/preferred skills, experience compatibility, edge statuses, and resume/job associations faithfully reflect actual backend API responses.
+
+---
+
+#### 1. Initial Audit Findings
+Inspection of the live backend implementation (`backend/src/services/jobMatcher.service.js`, `backend/src/controllers/job.controller.js`) against the Checkpoint 8 frontend UI (`frontend/src/pages/Jobs.jsx`, `frontend/src/components/JobCard.jsx`) identified five concrete discrepancies:
+1. **Hardcoded Formula Weight Mismatch:** The Checkpoint 8 modal hardcoded labels for `75% weight` / `25% weight`, whereas `jobMatcher.service.js` computes `0.85 * RequiredScore + 0.15 * PreferredScore` (returning `requiredWeight: 85`, `preferredWeight: 15`, or `100/0` and `0/100` when one category is empty).
+2. **Double Percentage Multiplication Bug:** `jobMatcher.service.js` returns `breakdown.requiredScore` and `breakdown.preferredScore` already scaled as percentages in `[0, 100]`, but `Jobs.jsx` multiplied them by `100` again when setting progress bar widths (`* 100`).
+3. **Experience Compatibility Field Mismatch:** `calculateExperienceCompatibility()` returns `{ status: 'match' | 'partial' | 'below' | 'unknown', requiredLevel, requiredMinYears, estimatedYears, note }`, whereas `Jobs.jsx` checked `status === 'mismatch'` and read nonexistent `.message` and `.candidateYears` properties.
+4. **Stale Result Association Across Resume Switches:** `jobMatchResults` was keyed only by `[job._id]` and `lastPastedResult` was stored as a single scalar value, allowing a previously matched resume's scores to remain visible after selecting a different resume.
+5. **Pasted JD `no-skills-found` Status Detection:** For pasted JDs with zero recognized skills, `matchPastedJobDescription` sets `extractedSkills.status = 'no-skills-found'` while root `status = 'insufficient-job-skills'`. Checking only root `status === 'no-skills-found'` missed extracted status detection.
+
+---
+
+#### 2. Actual Backend Response Contract Verified
+- **`POST /api/v1/jobs/match` (`matchJob`):** Returns `{ jobId, jobTitle, company, resumeId, resumeTitle, matchPercentage, matchedRequiredSkills, missingRequiredSkills, matchedPreferredSkills, missingPreferredSkills, partialSkills, breakdown: { requiredWeight, preferredWeight, requiredScore, preferredScore, matchedRequiredCount, totalRequiredCount, matchedPreferredCount, totalPreferredCount }, experienceCompatibility: { status, requiredLevel, requiredMinYears, estimatedYears, note }, status }`.
+- **`POST /api/v1/jobs/match-pasted` (`matchPastedJobDescription`):** Returns `{ resumeId, resumeTitle, jobTitle, extractedSkills: { requiredSkills, preferredSkills, extractedSkillsCount, status }, matchPercentage, matchedRequiredSkills, missingRequiredSkills, matchedPreferredSkills, missingPreferredSkills, partialSkills, breakdown, experienceCompatibility, status }`.
+- Neither endpoint returns an `improvementSuggestions` or `suggestions` array; `partialSkills` is currently returned as `[]`.
+
+---
+
+#### 3. Scoring Formula Discrepancy Investigation & Resolution
+- **Backend Truth Preserved:** Left `jobMatcher.service.js` completely unchanged (`85/15` when both skill sets exist; `100/0` when only required skills exist; `0/100` when only preferred skills exist).
+- **Dynamic Normalization Layer:** Built [`frontend/src/utils/matchResultHelpers.js`](frontend/src/utils/matchResultHelpers.js) to read `breakdown.requiredWeight` and `breakdown.preferredWeight` dynamically, normalizing both decimal weights (`0.85`/`0.15`, `1`/`0`) and percentage weights (`85`/`15`, `100`/`0`) into clean `0–100` weights, clamping `requiredScore` / `preferredScore` to `[0, 100]` without double-multiplying, and computing point contributions honestly only when real breakdown numbers exist.
+
+---
+
+#### 4. UI Components & Files Created / Modified
+- **Created:**
+  - [`frontend/src/utils/matchResultHelpers.js`](frontend/src/utils/matchResultHelpers.js): Pure deterministic normalization, association, stale-check, status resolution, and grounded suggestion utilities.
+  - [`frontend/src/components/MatchResultModal.jsx`](frontend/src/components/MatchResultModal.jsx): Extracted accessible, responsive match results modal with SVG progress ring.
+  - [`backend/scripts/verify_job_matching_results_ui_checkpoint9.js`](backend/scripts/verify_job_matching_results_ui_checkpoint9.js): 17-test behavioral & API verification suite.
+- **Modified:**
+  - [`frontend/src/pages/Jobs.jsx`](frontend/src/pages/Jobs.jsx): Scoped `jobMatchResults` by `${resumeId}::${jobId}`, scoped `pastedMatchResults` by `resumeId`, added async `activeResumeIdRef` guard, reset modal/errors on resume or tab switch, added inline retryable catalogue match error banner, and integrated `<MatchResultModal />`.
+  - [`frontend/src/components/JobCard.jsx`](frontend/src/components/JobCard.jsx): Added `onViewMatchResult` click-to-view handler for already matched jobs, handled `insufficient-job-skills` / `no-skills-found` card badges honestly (`No Job Skills` / `View Status`), and avoided redundant POST requests on clicking `View Results`.
+  - [`backend/package.json`](backend/package.json): Registered `"test:job-matching-results-ui": "node scripts/verify_job_matching_results_ui_checkpoint9.js"`.
+  - [`backend/scripts/verify_job_matching_ui_checkpoint8.js`](backend/scripts/verify_job_matching_ui_checkpoint8.js): Updated TEST 06 and TEST 08–10 static source checks to account for the extracted `MatchResultModal.jsx` and composite `matchingJobKeys` state without weakening assertions.
+
+---
+
+#### 5. Match Percentage & Breakdown Rendering
+- Implemented `MatchProgressRing` in `MatchResultModal.jsx` using SVG `role="progressbar"` (`aria-valuenow`, `aria-valuemin="0"`, `aria-valuemax="100"`), respecting Framer Motion's `useReducedMotion()`.
+- Displays backend `matchPercentage` verbatim (clamped `[0, 100]`, or `N/A` if non-numeric).
+- When `status !== 'success'`, displays `"No Score"` in a muted slate ring so 0% insufficient-data results are not misrepresented as qualified skill evaluations.
+- Score contribution section renders actual backend weights (`85% / 15%`, `100% / 0%`, or `0% / 100%`), match rates, and point contributions dynamically, omitting the breakdown completely if `breakdown` is missing.
+
+---
+
+#### 6. Required / Preferred Skill Presentation
+- Required and preferred skills are displayed in separate sections with matched/total counters (`matchedRequiredCount / totalRequiredCount`) and percentages.
+- Every skill pill pairs semantic color (`emerald` for matched required, `red` for missing required, `cyan` for matched preferred, neutral `slate` for absent preferred) with distinct icons (`HiCheckCircle`, `HiExclamationCircle`, `HiMinusCircle`) and explicit section text labels so color is never the sole indicator.
+- Empty arrays show explicit explanatory messages (`"No required skills were explicitly listed for this role."`, `"No preferred or bonus skills were specified for this role."`).
+- `partialSkills` is rendered only when non-empty; zero partial matches are invented.
+
+---
+
+#### 7. Experience Compatibility Handling
+- `normalizeExperienceCompatibility()` cleanly maps backend's `status` (`match`, `partial`, `below`, `unknown`), `requiredLevel`, `requiredMinYears`, `estimatedYears`, and `note`.
+- Displays target seniority level, minimum required years, and estimated resume years (with an explicit notice that resume years are estimated from listed dates rather than verified employment history).
+
+---
+
+#### 8. Improvement Suggestion Availability & Limitations
+- Verified that neither `/jobs/match` nor `/jobs/match-pasted` currently emits `improvementSuggestions` or `suggestions`.
+- `getGroundedSuggestions()` renders a suggestions list only if the backend response includes one; otherwise, no fabricated AI recommendations are generated. When required skills are absent on a successful match, a neutral factual summary (`"Missing Required Skills Summary"`) lists the unmatched required skills verbatim.
+
+---
+
+#### 9. Catalogue & Pasted JD Association Handling
+- Catalogue results (`getResultSourceType === 'catalogue'`) preserve and display `jobId`, `jobTitle`, `company`, and `resumeTitle`, hiding all resume PII (`personalInfo.email`, `phone`, etc.).
+- Pasted JD results (`getResultSourceType === 'pasted'`) label the evaluation as `"Custom Pasted Job Description"`, display submitted `jobTitle` (or backend default `"Custom Job Description"`), never invent a company name, and surface `extractedSkills` (`requiredSkills`, `preferredSkills`, and `extractedSkillsCount`).
+
+---
+
+#### 10. Resume-Switching & Stale-Result Safeguards
+- Catalogue results are stored under `getMatchCacheKey(resumeId, jobId)` (`"${resumeId}::${jobId}"`) and retrieved via `getAssociatedJobMatch()`.
+- Pasted JD results are stored per resume (`pastedMatchResults[resumeId]`).
+- Switching resumes (`handleSelectResume`) or tabs (`handleSwitchTab`) closes any open `activeMatchModal` and clears transient match errors; in-flight async requests verify `activeResumeIdRef.current === targetResumeId` before mutating modal visibility or toasts.
+
+---
+
+#### 11. Mobile & Accessibility Improvements
+- Single-column mobile stacking (`grid-cols-1 sm:grid-cols-2`) inside modal grids and full-width mobile footer buttons (`w-full sm:w-auto`).
+- Modal constrained to `max-h-[90vh] overflow-y-auto` with background page scroll locked (`document.body.style.overflow = 'hidden'`) while open.
+- Keyboard `Escape` dismiss, backdrop click dismiss, ARIA dialog attributes (`role="dialog"`, `aria-modal="true"`, `aria-labelledby`), and `useReducedMotion()` support across modal and page transitions.
+
+---
+
+#### 12. Automated Tests & Actual Results
+All Phase 5 backend/UI suites were executed after final edits against live Express + MongoDB:
+- **Checkpoint 9 (`npm run test:job-matching-results-ui`):** 17/17 PASSED (100%)
+- **Checkpoint 8 (`npm run test:job-matching-ui`):** 16/16 PASSED (100%)
+- **Checkpoint 7 (`npm run test:jobs-ui`):** 19/19 PASSED (100%)
+- **Checkpoint 6 (`npm run test:job-api-service`):** 33/33 PASSED (100%)
+- **Checkpoint 5 (`npm run test:job-api`):** 43/43 PASSED (100%)
+- **Combined Checkpoints 5–9 Pass Rate:** **128/128 PASSED (100%)**
+
+---
+
+#### 13. Frontend Production Build Result
+- Executed `npm run build` in `frontend/`:
+  - **Result:** Passed (`✓ built in 8.63s`, 826 modules transformed, emitted `dist/assets/Jobs-CFby6Utn.js` 57.60 kB | gzip: 13.49 kB).
+
+---
+
+#### 14. Known Limitations & Updated Phase 5 Roadmap
+- **Known Limitations:**
+  - Verification scripts validate API integration, React state helpers, and source-level modal/card contracts inside Node without driving a full headless browser DOM click-through; UI layout and focus trap behavior in real browsers are additionally planned for full Phase 5 E2E verification.
+  - Because the backend does not currently generate `improvementSuggestions` or `partialSkills`, those optional sections remain hidden in normal runs.
+  - Vite builds on Windows must run from the canonical directory (`C:\Users\Sumit\Desktop\My Projects\ResuPrep\frontend`) rather than the `Desktop\ResuPrep` directory junction to avoid Vite HTML asset relative path resolution errors.
+- **Updated Phase 5 Roadmap:**
+  - **Checkpoint 1:** Backend & Frontend Audit (Completed)
+  - **Checkpoint 2:** Matching Architecture & Algorithm Design (Completed)
+  - **Checkpoint 3:** Job Model & Seed Data (Completed)
+  - **Checkpoint 4:** Resume Skill Extraction & Deterministic Matching Service (Completed)
+  - **Checkpoint 5:** Job APIs, Controllers & Routes (Completed)
+  - **Checkpoint 6:** Frontend Job API Service Layer (Completed)
+  - **Checkpoint 7:** Jobs Listing UI Integration (Completed)
+  - **Checkpoint 8:** Resume Selection & Job Matching UI Integration (Completed)
+  - **Checkpoint 9:** Match Results & Explanation UI (Completed)
+  - **Checkpoint 10 (Next):** Legacy Mock Cleanup & Comprehensive Final Phase 5 E2E Verification.
+
+---
+
+#### 15. Next Step
+- **Next Checkpoint:** Phase 5 — Checkpoint 10: Legacy Mock Cleanup & Final Phase 5 E2E Verification. (Note: Phase 5 remains `in_progress` until this final cleanup and E2E checkpoint is completed.)
+
 
 
 
