@@ -1,6 +1,6 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import {
   HiSearch,
   HiX,
@@ -10,15 +10,14 @@ import {
   HiCurrencyDollar,
   HiExternalLink,
   HiExclamationCircle,
-  HiCheckCircle,
   HiDocumentText,
   HiSparkles,
   HiClipboardCopy,
-  HiCheck,
-  HiInformationCircle,
+  HiEye,
 } from 'react-icons/hi';
 import toast from 'react-hot-toast';
 import JobCard from '../components/JobCard';
+import MatchResultModal from '../components/MatchResultModal';
 import {
   getJobsApi,
   matchJobApi,
@@ -28,6 +27,13 @@ import {
 } from '../api/jobs.js';
 import { getResumesApi } from '../api/builder.js';
 import { useAuth } from '../hooks/useAuth.js';
+import {
+  getMatchCacheKey,
+  getAssociatedJobMatch,
+  isResultForCurrentResume,
+  resolveMatchStatus,
+  normalizeOverallMatchPercentage,
+} from '../utils/matchResultHelpers.js';
 
 // Backend supported category values matching Mongoose Job model enum
 const categories = [
@@ -51,6 +57,7 @@ function isValidWebUrl(url) {
 
 export default function Jobs() {
   const { user } = useAuth();
+  const shouldReduceMotion = useReducedMotion();
 
   // Active view tab: 'catalogue' | 'pasted-jd'
   const [activeTab, setActiveTab] = useState('catalogue');
@@ -65,6 +72,12 @@ export default function Jobs() {
   const selectedResume =
     savedResumes.find((r) => r._id === selectedResumeId) ||
     (savedResumes.length > 0 ? savedResumes[0] : null);
+
+  // Track latest active resume ID across async requests to avoid race conditions
+  const activeResumeIdRef = useRef(null);
+  useEffect(() => {
+    activeResumeIdRef.current = selectedResume?._id || null;
+  }, [selectedResume]);
 
   // Catalogue Jobs State
   const [jobs, setJobs] = useState([]);
@@ -88,18 +101,58 @@ export default function Jobs() {
   // Selected job for detail modal
   const [selectedJob, setSelectedJob] = useState(null);
 
-  // Matching State (In-memory React state only - unpersisted)
-  const [matchingJobId, setMatchingJobId] = useState(null);
+  // Matching State (In-memory React state only, strictly keyed by `${resumeId}::${jobId}`)
+  const [matchingJobKeys, setMatchingJobKeys] = useState({});
   const [jobMatchResults, setJobMatchResults] = useState({});
+  const [catalogueMatchError, setCatalogueMatchError] = useState(null);
   const [activeMatchModal, setActiveMatchModal] = useState(null);
 
-  // Pasted JD Matching State
+  // Pasted JD Matching State (results keyed by `resumeId` so resume switches never reuse stale results)
   const [pastedTitle, setPastedTitle] = useState('');
   const [pastedJd, setPastedJd] = useState('');
   const [pastedLoading, setPastedLoading] = useState(false);
   const [pastedError, setPastedError] = useState(null);
   const [pastedValidation, setPastedValidation] = useState(null);
-  const [lastPastedResult, setLastPastedResult] = useState(null);
+  const [pastedMatchResults, setPastedMatchResults] = useState({});
+
+  const activePastedResult = selectedResume?._id
+    ? pastedMatchResults[selectedResume._id] || null
+    : null;
+
+  // Clear stale modal and in-memory match caches if user logs out or changes
+  useEffect(() => {
+    if (!user) {
+      setJobMatchResults({});
+      setPastedMatchResults({});
+      setMatchingJobKeys({});
+      setCatalogueMatchError(null);
+      setActiveMatchModal(null);
+    }
+  }, [user]);
+
+  // Close open match modal & clear transient catalogue match errors when switching resumes or tabs
+  const handleSelectResume = (newResumeId) => {
+    setSelectedResumeId(newResumeId);
+    setActiveMatchModal(null);
+    setCatalogueMatchError(null);
+    setPastedError(null);
+    setPastedValidation(null);
+  };
+
+  const handleSwitchTab = (tabId) => {
+    setActiveTab(tabId);
+    setActiveMatchModal(null);
+  };
+
+  // Lock background page scroll while Job Details modal is open
+  useEffect(() => {
+    if (!selectedJob) return undefined;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = previousOverflow;
+    };
+  }, [selectedJob]);
 
   // Fetch authenticated user's saved resumes
   const fetchResumes = useCallback(async () => {
@@ -239,29 +292,67 @@ export default function Jobs() {
       return;
     }
 
-    // Prevent duplicate request for the same job while pending
-    if (matchingJobId === job._id) return;
+    const targetResumeId = selectedResume._id;
+    const cacheKey = getMatchCacheKey(targetResumeId, job._id);
+    if (!cacheKey) return;
 
-    setMatchingJobId(job._id);
+    // Prevent duplicate request for the exact same (resumeId, jobId) pair
+    if (matchingJobKeys[cacheKey]) return;
+
+    setCatalogueMatchError(null);
+    setMatchingJobKeys((prev) => ({ ...prev, [cacheKey]: true }));
+
     try {
       const res = await matchJobApi({
-        resumeId: selectedResume._id,
+        resumeId: targetResumeId,
         jobId: job._id,
       });
 
       if (res?.success && res?.data) {
+        const resultPayload = {
+          ...res.data,
+          resumeId: res.data.resumeId || targetResumeId,
+          jobId: res.data.jobId || job._id,
+        };
+
         setJobMatchResults((prev) => ({
           ...prev,
-          [job._id]: res.data,
+          [cacheKey]: resultPayload,
         }));
-        setActiveMatchModal(res.data);
-        toast.success(`Matched ${res.data.matchPercentage}% with ${job.title}!`);
+
+        // Only open modal / show toast if user still has the same resume active
+        if (activeResumeIdRef.current === targetResumeId) {
+          setActiveMatchModal(resultPayload);
+          const status = resolveMatchStatus(resultPayload);
+          if (status === 'insufficient-job-skills') {
+            toast('Insufficient job skills specified to compute a score.', { icon: 'ℹ️' });
+          } else {
+            const pct = normalizeOverallMatchPercentage(resultPayload.matchPercentage);
+            toast.success(`Matched ${pct ?? 0}% with ${resultPayload.jobTitle || job.title}!`);
+          }
+        }
       }
     } catch (err) {
-      toast.error(err?.message || 'Failed to calculate job match. Please try again.');
+      const message = err?.message || 'Failed to calculate job match. Please try again.';
+      if (activeResumeIdRef.current === targetResumeId) {
+        setCatalogueMatchError({ job, message, resumeId: targetResumeId });
+      }
+      toast.error(message);
     } finally {
-      setMatchingJobId(null);
+      setMatchingJobKeys((prev) => {
+        const next = { ...prev };
+        delete next[cacheKey];
+        return next;
+      });
     }
+  };
+
+  // Open an already computed result only if it strictly belongs to the current resume & job
+  const handleViewJobMatchResult = (matchResult) => {
+    if (!isResultForCurrentResume(matchResult, selectedResume?._id)) {
+      return;
+    }
+    setActiveMatchModal(matchResult);
   };
 
   // Handle Pasted JD Match submission
@@ -300,29 +391,54 @@ export default function Jobs() {
       return;
     }
 
+    if (pastedLoading) return;
+
+    const targetResumeId = selectedResume._id;
     setPastedLoading(true);
     try {
       const res = await matchPastedJdApi({
-        resumeId: selectedResume._id,
+        resumeId: targetResumeId,
         jobDescription: trimmedJd,
         jobTitle: pastedTitle.trim() || undefined,
       });
 
       if (res?.success && res?.data) {
-        setLastPastedResult(res.data);
-        setActiveMatchModal(res.data);
-        if (res.data.status === 'no-skills-found') {
-          toast('No recognizable skills found in job description.', { icon: 'ℹ️' });
-        } else {
-          toast.success(`Calculated ${res.data.matchPercentage}% match!`);
+        const resultPayload = {
+          ...res.data,
+          resumeId: res.data.resumeId || targetResumeId,
+        };
+
+        setPastedMatchResults((prev) => ({
+          ...prev,
+          [targetResumeId]: resultPayload,
+        }));
+
+        if (activeResumeIdRef.current === targetResumeId) {
+          setActiveMatchModal(resultPayload);
+          const effectiveStatus = resolveMatchStatus(resultPayload);
+          if (effectiveStatus === 'no-skills-found') {
+            toast('No recognizable technical skills found in job description.', { icon: 'ℹ️' });
+          } else if (effectiveStatus === 'insufficient-job-skills') {
+            toast('Insufficient skills detected to calculate match percentage.', { icon: 'ℹ️' });
+          } else {
+            const pct = normalizeOverallMatchPercentage(resultPayload.matchPercentage);
+            toast.success(`Calculated ${pct ?? 0}% match!`);
+          }
         }
       }
     } catch (err) {
-      setPastedError(err?.message || 'Failed to match job description. Please try again.');
+      if (activeResumeIdRef.current === targetResumeId) {
+        setPastedError(err?.message || 'Failed to match job description. Please try again.');
+      }
     } finally {
       setPastedLoading(false);
     }
   };
+
+  // Safe verified result passed to MatchResultModal
+  const verifiedModalResult = isResultForCurrentResume(activeMatchModal, selectedResume?._id)
+    ? activeMatchModal
+    : null;
 
   return (
     <div className="min-h-screen py-10 px-4 sm:px-6 lg:px-8">
@@ -330,13 +446,13 @@ export default function Jobs() {
         {/* Page Header */}
         <div className="text-center max-w-3xl mx-auto">
           <motion.div
-            initial={{ opacity: 0, y: -20 }}
+            initial={shouldReduceMotion ? false : { opacity: 0, y: -20 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.4 }}
+            transition={shouldReduceMotion ? { duration: 0 } : { duration: 0.4 }}
           >
             <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-primary-500/10 border border-primary-500/20 text-primary-400 text-xs font-medium mb-3">
               <HiSparkles className="w-4 h-4" />
-              <span>Deterministic AI Job Matcher</span>
+              <span>Deterministic Job Matcher</span>
             </div>
             <h1 className="text-3xl sm:text-4xl font-heading font-extrabold text-slate-100 tracking-tight">
               Job Matcher & Career Opportunities
@@ -434,15 +550,18 @@ export default function Jobs() {
               <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
                 {/* Selector Dropdown & Label */}
                 <div className="flex flex-col sm:flex-row sm:items-center gap-3 flex-1 min-w-0">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-300 whitespace-nowrap">
-                    <HiDocumentText className="text-primary-400 text-base" />
+                  <label
+                    htmlFor="resume-select-dropdown"
+                    className="flex items-center gap-2 text-xs font-semibold text-slate-300 whitespace-nowrap"
+                  >
+                    <HiDocumentText className="text-primary-400 text-base" aria-hidden="true" />
                     <span>Active Resume:</span>
-                  </div>
+                  </label>
                   <div className="flex-1 max-w-md">
                     <select
                       id="resume-select-dropdown"
                       value={selectedResumeId || ''}
-                      onChange={(e) => setSelectedResumeId(e.target.value)}
+                      onChange={(e) => handleSelectResume(e.target.value)}
                       className="glow-input py-2 px-3 text-xs sm:text-sm rounded-xl w-full bg-dark-200 text-slate-200 border-white/10"
                       aria-label="Select active resume for matching"
                     >
@@ -465,7 +584,7 @@ export default function Jobs() {
                     type="button"
                     role="tab"
                     aria-selected={activeTab === 'catalogue'}
-                    onClick={() => setActiveTab('catalogue')}
+                    onClick={() => handleSwitchTab('catalogue')}
                     className={`px-3.5 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-all ${
                       activeTab === 'catalogue'
                         ? 'bg-primary-500 text-white shadow-lg shadow-primary-500/25'
@@ -480,7 +599,7 @@ export default function Jobs() {
                     type="button"
                     role="tab"
                     aria-selected={activeTab === 'pasted-jd'}
-                    onClick={() => setActiveTab('pasted-jd')}
+                    onClick={() => handleSwitchTab('pasted-jd')}
                     className={`px-3.5 py-2 rounded-xl text-xs font-medium inline-flex items-center gap-1.5 transition-all ${
                       activeTab === 'pasted-jd'
                         ? 'bg-primary-500 text-white shadow-lg shadow-primary-500/25'
@@ -493,7 +612,7 @@ export default function Jobs() {
                 </div>
               </div>
 
-              {/* Selected Resume Metadata & Skills Preview */}
+              {/* Selected Resume Metadata & Skills Preview (No PII) */}
               {selectedResume && (
                 <div className="pt-3 border-t border-white/5 flex flex-wrap items-center justify-between gap-3 text-xs">
                   <div className="flex flex-wrap items-center gap-2">
@@ -528,7 +647,7 @@ export default function Jobs() {
                     )}
                   </div>
                   <Link
-                    to={`/builder`}
+                    to="/builder"
                     className="text-primary-400 hover:underline inline-flex items-center gap-1 text-[11px]"
                   >
                     Manage Resumes
@@ -543,9 +662,9 @@ export default function Jobs() {
         {/* View Mode: Pasted Job Description Matching */}
         {activeTab === 'pasted-jd' && (
           <motion.div
-            initial={{ opacity: 0, y: 10 }}
+            initial={shouldReduceMotion ? false : { opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            transition={{ duration: 0.3 }}
+            transition={shouldReduceMotion ? { duration: 0 } : { duration: 0.3 }}
             className="glass-card p-6 sm:p-8 rounded-2xl border border-white/10 space-y-6"
           >
             <div>
@@ -554,7 +673,7 @@ export default function Jobs() {
                 Match Against Any Job Description
               </h2>
               <p className="text-sm text-slate-400 mt-1 leading-relaxed">
-                Paste the full job requirements or posting text below. Our engine will extract required & preferred skills, analyze experience expectations, and calculate a deterministic match against your active resume.
+                Paste the full job requirements or posting text below. Our engine extracts recognized required &amp; preferred skills and calculates an objective alignment score against your active resume.
               </p>
             </div>
 
@@ -580,7 +699,7 @@ export default function Jobs() {
 
               {/* Required Job Description Textarea */}
               <div>
-                <div className="flex items-center justify-between mb-1.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
                   <label
                     htmlFor="pasted-job-description"
                     className="block text-xs font-semibold text-slate-300"
@@ -642,12 +761,12 @@ export default function Jobs() {
                 <button
                   type="submit"
                   disabled={pastedLoading || !selectedResume}
-                  className="btn-primary text-sm !py-2.5 !px-6 inline-flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                  className="btn-primary text-sm !py-2.5 !px-6 inline-flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed w-full sm:w-auto justify-center"
                 >
                   {pastedLoading ? (
                     <>
                       <HiRefresh className="w-4 h-4 animate-spin" />
-                      <span>Extracting Skills & Matching...</span>
+                      <span>Extracting Skills &amp; Matching...</span>
                     </>
                   ) : (
                     <>
@@ -667,20 +786,24 @@ export default function Jobs() {
                       setPastedError(null);
                     }}
                     disabled={pastedLoading}
-                    className="btn-outline text-xs !py-2.5 !px-4"
+                    className="btn-outline text-xs !py-2.5 !px-4 w-full sm:w-auto"
                   >
                     Clear Input
                   </button>
                 )}
 
-                {lastPastedResult && (
+                {activePastedResult && isResultForCurrentResume(activePastedResult, selectedResume?._id) && (
                   <button
                     type="button"
-                    onClick={() => setActiveMatchModal(lastPastedResult)}
-                    className="btn-secondary text-xs !py-2.5 !px-4 inline-flex items-center gap-1.5 text-cyan-300 ml-auto"
+                    onClick={() => setActiveMatchModal(activePastedResult)}
+                    className="btn-secondary text-xs !py-2.5 !px-4 inline-flex items-center justify-center gap-1.5 text-cyan-300 sm:ml-auto w-full sm:w-auto"
                   >
-                    <HiSparkles className="w-3.5 h-3.5" />
-                    <span>View Latest Match ({lastPastedResult.matchPercentage}%)</span>
+                    <HiEye className="w-4 h-4" />
+                    <span>
+                      {resolveMatchStatus(activePastedResult) === 'success'
+                        ? `View Result (${normalizeOverallMatchPercentage(activePastedResult.matchPercentage) ?? 0}%)`
+                        : 'View Latest Status'}
+                    </span>
                   </button>
                 )}
               </div>
@@ -747,7 +870,7 @@ export default function Jobs() {
 
               {/* Active summary counts */}
               {!loading && !error && (
-                <div className="flex items-center justify-between text-xs text-slate-500 max-w-7xl mx-auto px-1">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 max-w-7xl mx-auto px-1">
                   <span>
                     Showing {jobs.length} of {pagination.total} active {pagination.total === 1 ? 'position' : 'positions'}
                     {activeCategory !== 'all' ? ` in ${categories.find((c) => c.id === activeCategory)?.label}` : ''}
@@ -766,6 +889,36 @@ export default function Jobs() {
                 </div>
               )}
             </div>
+
+            {/* Catalogue Match API Error Banner with Retry */}
+            {catalogueMatchError && catalogueMatchError.resumeId === selectedResume?._id && (
+              <div className="p-3.5 rounded-xl bg-red-500/10 border border-red-500/20 text-red-300 text-xs flex flex-wrap items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <HiExclamationCircle className="w-4 h-4 text-red-400 flex-shrink-0" />
+                  <span>
+                    Could not calculate match for <strong>{catalogueMatchError.job?.title}</strong>:{' '}
+                    {catalogueMatchError.message}
+                  </span>
+                </div>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => handleMatchJob(catalogueMatchError.job)}
+                    className="text-primary-400 hover:underline font-semibold"
+                  >
+                    Retry
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCatalogueMatchError(null)}
+                    className="text-slate-400 hover:text-slate-200"
+                    aria-label="Dismiss match error"
+                  >
+                    <HiX className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Loading State: Skeleton Cards */}
             {loading && (
@@ -844,18 +997,28 @@ export default function Jobs() {
             {/* Real Job Catalogue Grid */}
             {!loading && !error && jobs.length > 0 && (
               <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
-                {jobs.map((job, idx) => (
-                  <JobCard
-                    key={job._id || job.slug || idx}
-                    job={job}
-                    index={idx}
-                    onViewDetails={setSelectedJob}
-                    onMatch={handleMatchJob}
-                    isMatching={matchingJobId === job._id}
-                    matchResult={jobMatchResults[job._id] || null}
-                    hasSelectedResume={Boolean(selectedResume)}
-                  />
-                ))}
+                {jobs.map((job, idx) => {
+                  const cacheKey = getMatchCacheKey(selectedResume?._id, job._id);
+                  const associatedMatch = getAssociatedJobMatch(
+                    jobMatchResults,
+                    selectedResume?._id,
+                    job._id
+                  );
+
+                  return (
+                    <JobCard
+                      key={job._id || job.slug || idx}
+                      job={job}
+                      index={idx}
+                      onViewDetails={setSelectedJob}
+                      onMatch={handleMatchJob}
+                      onViewMatchResult={handleViewJobMatchResult}
+                      isMatching={Boolean(cacheKey && matchingJobKeys[cacheKey])}
+                      matchResult={associatedMatch}
+                      hasSelectedResume={Boolean(selectedResume)}
+                    />
+                  );
+                })}
               </div>
             )}
 
@@ -891,22 +1054,22 @@ export default function Jobs() {
         <AnimatePresence>
           {selectedJob && (
             <motion.div
-              initial={{ opacity: 0 }}
+              initial={shouldReduceMotion ? false : { opacity: 0 }}
               animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-sm overflow-y-auto"
+              exit={shouldReduceMotion ? false : { opacity: 0 }}
+              className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/70 backdrop-blur-sm"
               onClick={() => setSelectedJob(null)}
               role="dialog"
               aria-modal="true"
               aria-labelledby="job-modal-title"
             >
               <motion.div
-                initial={{ scale: 0.95, opacity: 0 }}
+                initial={shouldReduceMotion ? false : { scale: 0.95, opacity: 0 }}
                 animate={{ scale: 1, opacity: 1 }}
-                exit={{ scale: 0.95, opacity: 0 }}
-                transition={{ duration: 0.2 }}
+                exit={shouldReduceMotion ? false : { scale: 0.95, opacity: 0 }}
+                transition={shouldReduceMotion ? { duration: 0 } : { duration: 0.2 }}
                 onClick={(e) => e.stopPropagation()}
-                className="glass-card w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-6 relative border border-white/10"
+                className="glass-card w-full max-w-2xl max-h-[90vh] overflow-y-auto p-5 sm:p-8 space-y-6 relative border border-white/10"
               >
                 {/* Modal Close Button */}
                 <button
@@ -923,10 +1086,10 @@ export default function Jobs() {
                   <span className="text-4xl flex-shrink-0" aria-hidden="true">
                     {selectedJob.companyLogo || selectedJob.logo || '💼'}
                   </span>
-                  <div>
+                  <div className="min-w-0">
                     <h2
                       id="job-modal-title"
-                      className="font-heading font-bold text-xl sm:text-2xl text-slate-100"
+                      className="font-heading font-bold text-xl sm:text-2xl text-slate-100 break-words"
                     >
                       {selectedJob.title}
                     </h2>
@@ -937,7 +1100,7 @@ export default function Jobs() {
                 </div>
 
                 {/* Modal Metadata Grid */}
-                <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 p-4 rounded-xl bg-dark-200/60 border border-white/5 text-xs">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 rounded-xl bg-dark-200/60 border border-white/5 text-xs">
                   <div>
                     <span className="text-slate-500 block">Location</span>
                     <span className="text-slate-300 font-medium flex items-center gap-1 mt-0.5">
@@ -963,7 +1126,7 @@ export default function Jobs() {
                     </span>
                   </div>
                   {selectedJob.salary?.display && (
-                    <div className="col-span-2 sm:col-span-3 pt-2 border-t border-white/5">
+                    <div className="sm:col-span-3 pt-2 border-t border-white/5">
                       <span className="text-slate-500 block">Compensation</span>
                       <span className="text-emerald-400 font-semibold flex items-center gap-1 mt-0.5">
                         <HiCurrencyDollar className="text-base" />
@@ -1007,7 +1170,7 @@ export default function Jobs() {
                   selectedJob.qualifications.length > 0 && (
                     <div className="space-y-2">
                       <h3 className="font-heading font-semibold text-slate-200 text-sm">
-                        Qualifications & Requirements
+                        Qualifications &amp; Requirements
                       </h3>
                       <ul className="list-disc list-inside space-y-1 text-xs sm:text-sm text-slate-300">
                         {selectedJob.qualifications.map((qual, i) => (
@@ -1055,25 +1218,34 @@ export default function Jobs() {
                 </div>
 
                 {/* Modal Footer Actions */}
-                <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-white/5">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-4 border-t border-white/5">
                   <button
                     type="button"
                     onClick={() => {
                       const target = selectedJob;
                       setSelectedJob(null);
-                      handleMatchJob(target);
+                      const existing = getAssociatedJobMatch(
+                        jobMatchResults,
+                        selectedResume?._id,
+                        target._id
+                      );
+                      if (existing) {
+                        setActiveMatchModal(existing);
+                      } else {
+                        handleMatchJob(target);
+                      }
                     }}
-                    className="btn-primary text-xs !py-2.5 !px-4 inline-flex items-center gap-1.5"
+                    className="btn-primary text-xs !py-2.5 !px-4 inline-flex items-center justify-center gap-1.5 w-full sm:w-auto"
                   >
                     <HiSparkles className="w-4 h-4" />
                     <span>Match with Active Resume</span>
                   </button>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 w-full sm:w-auto">
                     <button
                       type="button"
                       onClick={() => setSelectedJob(null)}
-                      className="btn-outline text-xs !py-2.5 !px-4"
+                      className="btn-outline text-xs !py-2.5 !px-4 flex-1 sm:flex-initial"
                     >
                       Close
                     </button>
@@ -1083,7 +1255,7 @@ export default function Jobs() {
                         href={selectedJob.applicationUrl.trim()}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="btn-primary text-xs !py-2.5 !px-5 inline-flex items-center gap-1.5"
+                        className="btn-primary text-xs !py-2.5 !px-5 inline-flex items-center justify-center gap-1.5 flex-1 sm:flex-initial"
                       >
                         Apply Now
                         <HiExternalLink className="text-sm" aria-hidden="true" />
@@ -1092,7 +1264,7 @@ export default function Jobs() {
                       <button
                         type="button"
                         disabled
-                        className="btn-outline opacity-40 cursor-not-allowed text-xs !py-2.5 !px-4 text-slate-500"
+                        className="btn-outline opacity-40 cursor-not-allowed text-xs !py-2.5 !px-4 text-slate-500 flex-1 sm:flex-initial"
                       >
                         Apply N/A
                       </button>
@@ -1104,369 +1276,18 @@ export default function Jobs() {
           )}
         </AnimatePresence>
 
-        {/* Modal: Match Results Modal */}
-        <AnimatePresence>
-          {activeMatchModal && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md overflow-y-auto"
-              onClick={() => setActiveMatchModal(null)}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="match-modal-title"
-            >
-              <motion.div
-                initial={{ scale: 0.95, opacity: 0 }}
-                animate={{ scale: 1, opacity: 1 }}
-                exit={{ scale: 0.95, opacity: 0 }}
-                transition={{ duration: 0.2 }}
-                onClick={(e) => e.stopPropagation()}
-                className="glass-card w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 sm:p-8 space-y-6 relative border border-white/10"
-              >
-                {/* Modal Close Button */}
-                <button
-                  type="button"
-                  onClick={() => setActiveMatchModal(null)}
-                  className="absolute top-4 right-4 p-2 text-slate-400 hover:text-slate-200 rounded-lg hover:bg-white/5 transition-colors"
-                  aria-label="Close match results dialog"
-                >
-                  <HiX className="w-5 h-5" />
-                </button>
-
-                {/* Score Header */}
-                <div className="flex flex-col sm:flex-row items-center sm:items-start gap-5 pb-5 border-b border-white/10">
-                  {/* Big Circular Score */}
-                  <div
-                    className={`w-24 h-24 rounded-full flex flex-col items-center justify-center flex-shrink-0 border-4 shadow-xl ${
-                      activeMatchModal.matchPercentage >= 75
-                        ? 'border-emerald-500 bg-emerald-500/10 text-emerald-400 shadow-emerald-500/20'
-                        : activeMatchModal.matchPercentage >= 50
-                        ? 'border-cyan-500 bg-cyan-500/10 text-cyan-400 shadow-cyan-500/20'
-                        : 'border-amber-500 bg-amber-500/10 text-amber-400 shadow-amber-500/20'
-                    }`}
-                  >
-                    <span className="text-2xl font-heading font-black">
-                      {activeMatchModal.matchPercentage}%
-                    </span>
-                    <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400">
-                      Match
-                    </span>
-                  </div>
-
-                  <div className="text-center sm:text-left flex-1 min-w-0">
-                    <div className="inline-flex items-center gap-1 text-[11px] font-semibold text-primary-400 uppercase tracking-wider mb-1">
-                      <HiSparkles /> Deterministic Match Analysis
-                    </div>
-                    <h2
-                      id="match-modal-title"
-                      className="font-heading font-bold text-xl sm:text-2xl text-slate-100 truncate"
-                    >
-                      {activeMatchModal.jobTitle}
-                    </h2>
-                    <p className="text-xs text-slate-400 mt-1">
-                      {activeMatchModal.company
-                        ? `Company: ${activeMatchModal.company} • `
-                        : 'Custom Job Posting • '}
-                      Matched against: <strong className="text-slate-300">{activeMatchModal.resumeTitle || 'Resume'}</strong>
-                    </p>
-                  </div>
-                </div>
-
-                {/* Edge Status Banners */}
-                {activeMatchModal.status === 'no-skills-found' && (
-                  <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs flex items-start gap-3">
-                    <HiInformationCircle className="w-5 h-5 flex-shrink-0 mt-0.5 text-amber-400" />
-                    <div>
-                      <strong className="block font-semibold">No recognizable skills detected</strong>
-                      <span>
-                        The job description does not contain standard technical skill keywords recognized by our taxonomy. Add specific skill requirements (e.g. Python, React, SQL) to evaluate match compatibility.
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {activeMatchModal.status === 'insufficient-job-skills' && (
-                  <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-300 text-xs flex items-start gap-3">
-                    <HiInformationCircle className="w-5 h-5 flex-shrink-0 mt-0.5 text-amber-400" />
-                    <div>
-                      <strong className="block font-semibold">Insufficient Job Skills</strong>
-                      <span>
-                        This listing specifies fewer skills than required to compute a robust match percentage.
-                      </span>
-                    </div>
-                  </div>
-                )}
-
-                {/* Score Breakdown Section */}
-                {activeMatchModal.breakdown && (
-                  <div className="space-y-3 p-4 rounded-xl bg-dark-200/60 border border-white/5">
-                    <h3 className="font-heading font-semibold text-slate-200 text-xs tracking-wider uppercase">
-                      Formula Breakdown
-                    </h3>
-                    <div className="grid sm:grid-cols-2 gap-4">
-                      {/* Required Skills Score */}
-                      <div>
-                        <div className="flex justify-between text-xs mb-1">
-                          <span className="text-slate-300 font-medium">
-                            Required Skills (75% weight)
-                          </span>
-                          <span className="text-slate-400 font-mono">
-                            {activeMatchModal.breakdown.matchedRequiredCount} /{' '}
-                            {activeMatchModal.breakdown.totalRequiredCount} matched
-                          </span>
-                        </div>
-                        <div className="w-full bg-dark-300 h-2 rounded-full overflow-hidden">
-                          <div
-                            className="bg-emerald-500 h-full rounded-full transition-all duration-500"
-                            style={{
-                              width: `${Math.round(
-                                (activeMatchModal.breakdown.requiredScore || 0) * 100
-                              )}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-
-                      {/* Preferred Skills Score */}
-                      <div>
-                        <div className="flex justify-between text-xs mb-1">
-                          <span className="text-slate-300 font-medium">
-                            Preferred Skills (25% weight)
-                          </span>
-                          <span className="text-slate-400 font-mono">
-                            {activeMatchModal.breakdown.matchedPreferredCount} /{' '}
-                            {activeMatchModal.breakdown.totalPreferredCount} matched
-                          </span>
-                        </div>
-                        <div className="w-full bg-dark-300 h-2 rounded-full overflow-hidden">
-                          <div
-                            className="bg-cyan-500 h-full rounded-full transition-all duration-500"
-                            style={{
-                              width: `${Math.round(
-                                (activeMatchModal.breakdown.preferredScore || 0) * 100
-                              )}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {/* Experience Compatibility Section */}
-                {activeMatchModal.experienceCompatibility && (
-                  <div className="p-4 rounded-xl bg-dark-200/60 border border-white/5 flex items-start gap-3">
-                    <div
-                      className={`p-2 rounded-lg flex-shrink-0 text-base ${
-                        activeMatchModal.experienceCompatibility.status === 'match'
-                          ? 'bg-emerald-500/10 text-emerald-400'
-                          : activeMatchModal.experienceCompatibility.status === 'mismatch'
-                          ? 'bg-amber-500/10 text-amber-400'
-                          : 'bg-dark-300 text-slate-400'
-                      }`}
-                    >
-                      <HiBriefcase />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <h4 className="font-heading font-semibold text-slate-200 text-xs">
-                          Experience Alignment
-                        </h4>
-                        <span
-                          className={`badge text-[10px] capitalize ${
-                            activeMatchModal.experienceCompatibility.status === 'match'
-                              ? 'badge-emerald'
-                              : activeMatchModal.experienceCompatibility.status === 'mismatch'
-                              ? 'badge-amber'
-                              : 'bg-dark-300 text-slate-400'
-                          }`}
-                        >
-                          {activeMatchModal.experienceCompatibility.status}
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-400 mt-0.5">
-                        {activeMatchModal.experienceCompatibility.message ||
-                          `Candidate has ${activeMatchModal.experienceCompatibility.candidateYears || 0} years experience.`}
-                      </p>
-                    </div>
-                  </div>
-                )}
-
-                {/* Skills Comparison Grid */}
-                <div className="space-y-4">
-                  {/* Required Skills: Matched vs Missing */}
-                  <div className="space-y-2">
-                    <h3 className="font-heading font-semibold text-slate-200 text-xs">
-                      Required Skills Analysis
-                    </h3>
-                    <div className="grid sm:grid-cols-2 gap-3">
-                      {/* Matched Required */}
-                      <div className="p-3.5 rounded-xl bg-emerald-500/5 border border-emerald-500/20 space-y-2">
-                        <span className="text-xs font-semibold text-emerald-400 flex items-center gap-1.5">
-                          <HiCheckCircle />
-                          Matched Required (
-                          {activeMatchModal.matchedRequiredSkills?.length || 0})
-                        </span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {activeMatchModal.matchedRequiredSkills?.length > 0 ? (
-                            activeMatchModal.matchedRequiredSkills.map((s) => (
-                              <span
-                                key={s}
-                                className="badge bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[11px]"
-                              >
-                                {s}
-                              </span>
-                            ))
-                          ) : (
-                            <span className="text-xs text-slate-500 italic">None matched</span>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Missing Required */}
-                      <div className="p-3.5 rounded-xl bg-red-500/5 border border-red-500/20 space-y-2">
-                        <span className="text-xs font-semibold text-red-400 flex items-center gap-1.5">
-                          <HiExclamationCircle />
-                          Missing Required (
-                          {activeMatchModal.missingRequiredSkills?.length || 0})
-                        </span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {activeMatchModal.missingRequiredSkills?.length > 0 ? (
-                            activeMatchModal.missingRequiredSkills.map((s) => (
-                              <span
-                                key={s}
-                                className="badge bg-red-500/15 text-red-300 border border-red-500/30 text-[11px]"
-                              >
-                                {s}
-                              </span>
-                            ))
-                          ) : (
-                            <span className="text-xs text-emerald-400 italic">
-                              All required skills possessed!
-                            </span>
-                          )}
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Preferred Skills: Matched vs Missing */}
-                  {((activeMatchModal.matchedPreferredSkills &&
-                    activeMatchModal.matchedPreferredSkills.length > 0) ||
-                    (activeMatchModal.missingPreferredSkills &&
-                      activeMatchModal.missingPreferredSkills.length > 0)) && (
-                    <div className="space-y-2">
-                      <h3 className="font-heading font-semibold text-slate-200 text-xs">
-                        Preferred Skills Analysis
-                      </h3>
-                      <div className="grid sm:grid-cols-2 gap-3">
-                        {/* Matched Preferred */}
-                        <div className="p-3.5 rounded-xl bg-cyan-500/5 border border-cyan-500/20 space-y-2">
-                          <span className="text-xs font-semibold text-cyan-400 flex items-center gap-1.5">
-                            <HiCheckCircle />
-                            Matched Preferred (
-                            {activeMatchModal.matchedPreferredSkills?.length || 0})
-                          </span>
-                          <div className="flex flex-wrap gap-1.5">
-                            {activeMatchModal.matchedPreferredSkills?.length > 0 ? (
-                              activeMatchModal.matchedPreferredSkills.map((s) => (
-                                <span
-                                  key={s}
-                                  className="badge bg-cyan-500/15 text-cyan-300 border border-cyan-500/30 text-[11px]"
-                                >
-                                  {s}
-                                </span>
-                              ))
-                            ) : (
-                              <span className="text-xs text-slate-500 italic">None matched</span>
-                            )}
-                          </div>
-                        </div>
-
-                        {/* Missing Preferred */}
-                        <div className="p-3.5 rounded-xl bg-dark-200 border border-white/5 space-y-2">
-                          <span className="text-xs font-semibold text-slate-400 flex items-center gap-1.5">
-                            <HiInformationCircle />
-                            Missing Preferred (
-                            {activeMatchModal.missingPreferredSkills?.length || 0})
-                          </span>
-                          <div className="flex flex-wrap gap-1.5">
-                            {activeMatchModal.missingPreferredSkills?.length > 0 ? (
-                              activeMatchModal.missingPreferredSkills.map((s) => (
-                                <span
-                                  key={s}
-                                  className="badge bg-dark-300 text-slate-400 text-[11px]"
-                                >
-                                  {s}
-                                </span>
-                              ))
-                            ) : (
-                              <span className="text-xs text-slate-500 italic">None</span>
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Partial Skills Alignment */}
-                  {Array.isArray(activeMatchModal.partialSkills) &&
-                    activeMatchModal.partialSkills.length > 0 && (
-                      <div className="p-3.5 rounded-xl bg-dark-200/60 border border-white/5 space-y-2 text-xs">
-                        <span className="font-semibold text-slate-300 block">
-                          Partial Skill Overlaps
-                        </span>
-                        <div className="flex flex-wrap gap-2">
-                          {activeMatchModal.partialSkills.map((p, i) => (
-                            <span
-                              key={i}
-                              className="badge bg-dark-300 text-slate-300 text-[11px]"
-                            >
-                              {p.resumeSkill} ~ {p.jobSkill} ({Math.round(p.ratio * 100)}%)
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                </div>
-
-                {/* Honest Deterministic Disclaimer */}
-                <div className="p-3 rounded-xl bg-dark-300/40 border border-white/5 text-[11px] text-slate-400 leading-relaxed">
-                  * <strong>Disclaimer:</strong> This match score is computed deterministically using standard skill taxonomies and experience alignment. It provides guidance on resume positioning and does not guarantee interview shortlisting or employment offers.
-                </div>
-
-                {/* Modal Footer Actions */}
-                <div className="flex items-center justify-between gap-3 pt-4 border-t border-white/5">
-                  {activeMatchModal.jobId && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const targetJob = jobs.find((j) => j._id === activeMatchModal.jobId);
-                        setActiveMatchModal(null);
-                        if (targetJob) {
-                          setSelectedJob(targetJob);
-                        }
-                      }}
-                      className="btn-outline text-xs !py-2.5 !px-4"
-                    >
-                      View Full Job Details
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    onClick={() => setActiveMatchModal(null)}
-                    className="btn-primary text-xs !py-2.5 !px-6 ml-auto"
-                  >
-                    Close
-                  </button>
-                </div>
-              </motion.div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+        {/* Modal: Comprehensive Match Results Modal */}
+        <MatchResultModal
+          result={verifiedModalResult}
+          onClose={() => setActiveMatchModal(null)}
+          onViewJobDetails={(jobId) => {
+            const targetJob = jobs.find((j) => j._id === jobId);
+            setActiveMatchModal(null);
+            if (targetJob) {
+              setSelectedJob(targetJob);
+            }
+          }}
+        />
       </div>
     </div>
   );
