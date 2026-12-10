@@ -66,15 +66,14 @@ async function verifyPhase1() {
     throw new Error('Test 7 Failed: Fake auth helpers are still exported');
   }
 
-  console.log('Unrelated storage helpers:');
-  console.log('storage.analyzeResume:', typeof storage.analyzeResume === 'function');
-  console.log('storage.getAnalysisHistory:', typeof storage.getAnalysisHistory === 'function');
-  console.log('storage.saveCoverLetter:', typeof storage.saveCoverLetter === 'function');
-  console.log('storage.getCoverLetters:', typeof storage.getCoverLetters === 'function');
-  console.log('storage.saveFeedback:', typeof storage.saveFeedback === 'function');
-  console.log('storage.getFeedback:', typeof storage.getFeedback === 'function');
-  console.log('storage.saveBuiltResume:', typeof storage.saveBuiltResume === 'function');
-  console.log('storage.getBuiltResumes:', typeof storage.getBuiltResumes === 'function');
+  console.log('Generic storage helpers intact:');
+  console.log('storage.getItem:', typeof storage.getItem === 'function');
+  console.log('storage.setItem:', typeof storage.setItem === 'function');
+  console.log('storage.removeItem:', typeof storage.removeItem === 'function');
+
+  if (typeof storage.getItem !== 'function' || typeof storage.setItem !== 'function' || typeof storage.removeItem !== 'function') {
+    throw new Error('Test 7 Failed: Generic storage utilities missing from storage.js');
+  }
 
   // Mock localStorage for running storage tests
   global.storageMap = new Map();
@@ -85,12 +84,14 @@ async function verifyPhase1() {
     clear: () => global.storageMap.clear(),
   };
 
-  storage.saveFeedback({ rating: 5, comment: 'Clean migration!' });
-  const fb = storage.getFeedback();
-  console.log('Feedback stored & retrieved:', fb.length === 1 && fb[0].rating === 5);
-
-  const analysis = storage.analyzeResume('react developer with node and express experience', 'looking for a react and node engineer');
-  console.log('analyzeResume test score:', analysis.compatibilityScore, '| Summary:', analysis.summary);
+  storage.setItem('resuprep_test_theme', { mode: 'dark' });
+  const item = storage.getItem('resuprep_test_theme');
+  storage.removeItem('resuprep_test_theme');
+  const clearedItem = storage.getItem('resuprep_test_theme');
+  console.log('Generic storage round-trip verified:', item?.mode === 'dark' && clearedItem === null);
+  if (item?.mode !== 'dark' || clearedItem !== null) {
+    throw new Error('Test 7 Failed: Generic storage utilities did not round-trip cleanly');
+  }
 
   console.log('\nALL CHECKPOINT 7 & PHASE 1 AUDIT CHECKS PASSED 100%! ✅');
 }
