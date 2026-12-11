@@ -525,9 +525,10 @@ async function runCheckpoint7FullVerification() {
       const hasFileTextInAnalyzer = analyzerContent.includes('file.text(');
       const hasMathRandomInAnalyzer = analyzerContent.includes('Math.random()');
 
-      const preservesCoverLetter = storageContent.includes('saveCoverLetter');
-      const preservesFeedback = storageContent.includes('saveFeedback');
-      const preservesBuiltResume = storageContent.includes('saveBuiltResume');
+      const preservesGenericHelpers =
+        storageContent.includes('export function getItem') &&
+        storageContent.includes('export function setItem') &&
+        storageContent.includes('export function removeItem');
 
       const legacyClean =
         !hasAnalyzeResumeInStorage &&
@@ -535,14 +536,12 @@ async function runCheckpoint7FullVerification() {
         !hasAnalysesKeyInStorage &&
         !hasFileTextInAnalyzer &&
         !hasMathRandomInAnalyzer &&
-        preservesCoverLetter &&
-        preservesFeedback &&
-        preservesBuiltResume;
+        preservesGenericHelpers;
 
       record(
-        'TEST 8 - Legacy Logic Verification & Future-Phase Preservation',
+        'TEST 8 - Legacy Logic Verification & Generic Storage Integrity',
         legacyClean,
-        'Zero obsolete mock/storage calls in active pipeline; future-phase helpers preserved'
+        'Zero obsolete mock/storage calls in active pipeline; generic storage utilities preserved'
       );
 
       // =========================================================================
