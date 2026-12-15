@@ -595,16 +595,17 @@ async function runPhase3FullVerification() {
         'client.js and AuthContext seamlessly inject and retrieve Bearer token from localStorage'
       );
 
-      // TEST 30: Feedback Storage Retained for Phase 4 Scope
-      const feedbackStorageIntact =
-        storageContent.includes('saveFeedback') &&
-        storageContent.includes('getFeedback') &&
-        storageContent.includes('FEEDBACK');
+      // TEST 30: Obsolete Feedback Storage Removed & Generic Storage Preserved
+      const feedbackStorageCleaned =
+        !storageContent.includes('saveFeedback') &&
+        !storageContent.includes('getFeedback') &&
+        storageContent.includes('export function getItem') &&
+        storageContent.includes('export function setItem');
       record(
         30,
-        'Feedback LocalStorage Retained (Phase 4 Scope)',
-        feedbackStorageIntact,
-        'saveFeedback and getFeedback preserved in storage.js for Feedback.jsx until Phase 4'
+        'Obsolete Feedback Storage Removed & Generic Storage Preserved',
+        feedbackStorageCleaned,
+        'saveFeedback and getFeedback removed (migrated to backend API in Phase 4); generic helpers intact'
       );
 
       console.log('\n===============================================================');
