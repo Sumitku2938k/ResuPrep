@@ -73,7 +73,7 @@ export default function JobCard({
   const matchScore =
     calculatedScore !== null
       ? calculatedScore
-      : normalizeOverallMatchPercentage(job.matchPercentage ?? job.matchPercent);
+      : normalizeOverallMatchPercentage(job.matchPercentage);
 
   const hasSuccessfulMatch =
     Boolean(matchResult) && effectiveMatchStatus === 'success' && matchScore !== null;
