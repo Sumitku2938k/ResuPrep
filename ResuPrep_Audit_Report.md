@@ -19,7 +19,7 @@ todos:
     status: completed
   - id: phase-6-assessment
     content: "Phase 6: Skill Assessment persistence"
-    status: pending
+    status: in_progress
   - id: phase-7-interview
     content: "Phase 7: Mock Interview + performance reports"
     status: pending
@@ -2907,6 +2907,146 @@ Orchestrated via [`backend/scripts/verify_phase5_full_checkpoint10.js`](backend/
 
 **Phase 5 Overall Status:** **COMPLETED**  
 **Next Phase:** **Phase 6 — Skill Assessment Persistence**
+
+---
+
+### Phase 6 — Checkpoint 1: Existing Assessment Audit
+
+**Status:** Completed (Audit Only — Zero Application Code Modified)  
+**Date:** 2026-12-18  
+**Objective:** Perform a comprehensive, repository-verified audit of the existing Skill Assessment feature across frontend UI, client state/storage, backend architecture, authentication/ownership patterns, reusable components, security risks, and Phase 6 Checkpoint 2 requirements.
+
+---
+
+#### 1. Current Repository Status & Discrepancies
+- **Verified Phase 1–5 Baseline:** All Phase 1–5 backend models, services, controllers, routes, and frontend API modules (`auth.js`, `resume.js`, `builder.js`, `coverLetter.js`, `templates.js`, `skills.js`, `faq.js`, `feedback.js`, `jobs.js`) exist and align with the latest Phase 5 Checkpoint 10 report.
+- **Discrepancies Identified Against Earlier Documentation:**
+  - `frontend/src/App.jsx` already wraps `<Route path="/assessment" element={<Assessment />} />` inside `<ProtectedRoute />` (line 69), whereas early Phase 0 notes listed frontend protected routes as missing.
+  - `backend/scripts/seed.js` seeds two FAQs under category `'skill-assessment'` describing 5 curated 5-question assessments taking ~5 minutes, reflecting the current hardcoded UI tracks rather than any backend assessment persistence.
+  - `backend/src/controllers/dashboard.controller.js` exposes `GET /api/v1/dashboard` without `protect` middleware and does not track assessment attempts or statistics.
+
+---
+
+#### 2. Files Inspected
+- **Frontend:**
+  - [`frontend/src/pages/Assessment.jsx`](frontend/src/pages/Assessment.jsx)
+  - [`frontend/src/App.jsx`](frontend/src/App.jsx)
+  - [`frontend/src/components/ProtectedRoute.jsx`](frontend/src/components/ProtectedRoute.jsx)
+  - [`frontend/src/components/ScoreChart.jsx`](frontend/src/components/ScoreChart.jsx)
+  - [`frontend/src/components/SkillBar.jsx`](frontend/src/components/SkillBar.jsx)
+  - [`frontend/src/components/Footer.jsx`](frontend/src/components/Footer.jsx)
+  - [`frontend/src/pages/Home.jsx`](frontend/src/pages/Home.jsx)
+  - [`frontend/src/pages/Skills.jsx`](frontend/src/pages/Skills.jsx)
+  - [`frontend/src/api/client.js`](frontend/src/api/client.js)
+  - [`frontend/src/services/storage.js`](frontend/src/services/storage.js)
+  - [`frontend/src/styles/globals.css`](frontend/src/styles/globals.css)
+- **Backend:**
+  - [`backend/src/app.js`](backend/src/app.js)
+  - [`backend/src/middleware/auth.js`](backend/src/middleware/auth.js)
+  - [`backend/src/middleware/validate.js`](backend/src/middleware/validate.js)
+  - [`backend/src/utils/apiResponse.js`](backend/src/utils/apiResponse.js)
+  - [`backend/src/controllers/resumeBuilder.controller.js`](backend/src/controllers/resumeBuilder.controller.js)
+  - [`backend/src/controllers/resume.controller.js`](backend/src/controllers/resume.controller.js)
+  - [`backend/src/controllers/skill.controller.js`](backend/src/controllers/skill.controller.js)
+  - [`backend/src/controllers/dashboard.controller.js`](backend/src/controllers/dashboard.controller.js)
+  - [`backend/src/models/User.js`](backend/src/models/User.js), [`FAQ.js`](backend/src/models/FAQ.js), [`Feedback.js`](backend/src/models/Feedback.js)
+  - [`backend/src/routes/builder.routes.js`](backend/src/routes/builder.routes.js), [`resume.routes.js`](backend/src/routes/resume.routes.js)
+  - [`backend/scripts/seed.js`](backend/scripts/seed.js)
+
+---
+
+#### 3. Existing Frontend Assessment Architecture (`Assessment.jsx`)
+- **UI Capabilities Present (Component-Only State):**
+  - Track selection landing view (`Choose a Track`, `"5 questions per track • ~5 minutes • Free"`, `Free` badge, 5 track buttons: `Python`, `Machine Learning`, `SQL`, `Web Dev`, `Communication`).
+  - Step-by-step MCQ card displaying track name, question progress (`currentQ + 1 / questions.length`), animated progress bar, question prompt (`question.q`), and 4 clickable options (`A.`–`D.`).
+  - Immediate single-click feedback (green border for `correct`, red border for incorrect selection) and `"Next Question →"` / `"See Results"` navigation button.
+  - Result summary screen showing client-calculated percentage (`pct%`), static proficiency label (`Expert` ≥ 80%, `Proficient` ≥ 60%, `Beginner` < 60%), fraction (`score/5`), conditional badges, and `"Try Another Track"` reset button.
+- **Static / Mocked Logic & Persistence Findings:**
+  - All 25 questions (5 tracks × 5 MCQs) are hardcoded in `const tracks = { ... }` in `Assessment.jsx` lines 4–40, including client-visible `correct` answer indexes (`{ q, options, correct }`).
+  - Question order is static (not randomized), no difficulty selector exists, no timer exists despite `"~5 minutes"` copy, no explanations exist, and no review/recommendations or history sections exist.
+  - Zero `localStorage` or `sessionStorage` assessment keys exist (`storage.js` holds only generic `getItem`, `setItem`, `removeItem` utilities). All quiz progress and scores are lost on page refresh.
+  - No `frontend/src/api/assessment.js` module exists; `Assessment.jsx` makes zero HTTP/API requests.
+
+---
+
+#### 4. Existing Backend Assessment Architecture
+- **Current Backend Coverage:** **None.** Exhaustive scan of `backend/src/` confirms zero assessment models, controllers, routes, services, or Joi schemas exist:
+  - `backend/src/app.js` mounts only `/auth`, `/resume`, `/builder`, `/cover-letter`, `/templates`, `/skills`, `/faqs`, `/feedback`, `/dashboard`, and `/jobs`.
+  - No `Assessment`, `AssessmentQuestion`, or `AssessmentAttempt` model exists under `backend/src/models/`.
+  - The only references to `'skill-assessment'` are enum values in [`FAQ.js`](backend/src/models/FAQ.js), [`Feedback.js`](backend/src/models/Feedback.js), and `feedbackSchema` in [`schemas.js`](backend/src/validators/schemas.js).
+
+---
+
+#### 5. Authentication & User Ownership Findings
+- **Frontend Auth Flow:** `Assessment` is already gated by `<ProtectedRoute />` in `App.jsx`. Authenticated requests flow through `frontend/src/api/client.js` (`credentials: 'include'` + `Authorization: Bearer ${localStorage.getItem('token')}` header).
+- **Backend Auth & Isolation Pattern:** `protect` middleware (`backend/src/middleware/auth.js`) verifies JWT (cookie or `Bearer` header), attaches `req.user` (without `password`), and rejects unauthenticated callers with HTTP `401`.
+- **Standard Ownership Pattern:** Protected controllers (`resumeBuilder.controller.js`, `resume.controller.js`, `job.controller.js`) associate documents with `user: req.user._id`, filter reads/deletes strictly by `{ _id, user: req.user._id }`, return HTTP `404` on unowned/missing documents, and never trust `req.body.userId`.
+- **Security Note:** Currently `AuthContext.jsx` / `client.js` mirror the JWT token in `localStorage.token` alongside cookies (Phase 10 hardening consideration). For assessments, shipping `correct` option indexes to the client in static JS or unstripped API responses allows trivial answer inspection; scoring must be executed exclusively server-side.
+
+---
+
+#### 6. Reusable Components & Visual System
+- **CSS / Design Tokens (`globals.css`):** `.mesh-bg`, `.glass-card`, `.btn-primary`, `.btn-outline`, `.glow-input`, `.gradient-text`, `.badge`, `.badge-green`, `.badge-blue`, `.badge-cyan`, `.badge-red`, `.badge-amber`.
+- **UI Components & Libraries:** `ScoreChart.jsx` (Chart.js doughnut chart for percentage results), `SkillBar.jsx` (animated progress bar), `ProtectedRoute.jsx`, `react-hot-toast`, `framer-motion`, `react-icons/hi`, and shared `apiClient` in `frontend/src/api/client.js`.
+- **Backend Utilities:** `ApiResponse` (`utils/apiResponse.js`), `protect`/`optionalAuth` (`middleware/auth.js`), `validate` (`middleware/validate.js`), and idempotent Mongoose slug-upsert seed conventions established in Phase 5 (`seed_jobs.js`).
+
+---
+
+#### 7. Gap Analysis Table
+
+| Feature | Current Implementation | Required Implementation | Status |
+|---|---|---|---|
+| Question Bank | Hardcoded `tracks` constant (25 MCQs) inside `Assessment.jsx` | MongoDB `AssessmentQuestion` collection + idempotent seed data (`correctOption` withheld from active quiz payload) | **STATIC** |
+| Categories | 5 hardcoded track keys (`Python`, `Machine Learning`, `SQL`, `Web Dev`, `Communication`) | Normalized category catalogue driven by backend API (e.g., `python`, `machine-learning`, `sql`, `web-dev`, `communication`, plus metadata) | **STATIC** |
+| Difficulty Levels | None (flat difficulty per track) | Difficulty levels (`beginner`, `intermediate`, `advanced`, or `mixed`) in question schema and start selector | **MISSING** |
+| Assessment Start | Client state `setSelectedTrack(track)` | Authenticated `POST /api/v1/assessments/start` selecting active/randomized questions & creating or initializing attempt context | **STATIC** |
+| Question Selection | Fixed sequential slice of 5 items per track | Server-side deterministic/randomized selection filtered by category, difficulty, and active flag | **STATIC** |
+| Answer Submission | Client `handleAnswer` evaluates against hardcoded `question.correct` immediately | Authenticated `POST /api/v1/assessments/:id/submit` (or `POST /api/v1/assessments/submit`) validating answers & server-side scoring | **STATIC** |
+| Backend Scoring | None (computed in React component state) | Server-side scoring comparing user choices against MongoDB answer keys, returning score, percentage, level, per-question review & explanations | **MISSING** |
+| Attempt Persistence | None (state wiped on browser refresh) | MongoDB `AssessmentAttempt` model storing `user`, category, difficulty, selected questions, user answers, score, duration, status, timestamps | **MISSING** |
+| Assessment History | None | User-scoped `GET /api/v1/assessments/history` & `GET /api/v1/assessments/history/:id` (plus delete if supported) + UI history view | **MISSING** |
+| Performance Analysis | Static threshold labels (`Expert`/`Proficient`/`Beginner`) on result screen | Aggregate stats/trends across user attempts (average score, best category, category breakdown) derived from MongoDB records | **MISSING** |
+| Recommendations | None | Data-grounded study/topic recommendations derived from missed question tags/categories (never fabricated AI scores) | **MISSING** |
+| Authentication | Route wrapped in `<ProtectedRoute />`; no assessment API calls exist | Keep `<ProtectedRoute />`; apply `protect` JWT middleware on all assessment start/submit/history/analytics backend routes | **PARTIAL** |
+| User Data Isolation | No persisted data exists to isolate | Strict backend ownership scoping `{ _id, user: req.user._id }`, rejecting cross-user access with HTTP `404` and unauthenticated requests with `401` | **MISSING** |
+
+---
+
+#### 8. Risks & Dependencies
+- **Answer Key Leakage Risk:** If `GET /questions` or `POST /start` accidentally serializes `correctAnswer`/`explanation` to the frontend before submission, users can read answers via DevTools. Question payloads sent for active quizzes must omit answer keys via `.select()` or explicit DTO mapping, revealing `correctAnswer` + `explanation` only **after** submission/completion.
+- **Seeding Safety Dependency:** Just like `seed_jobs.js`, assessment question seeding must use idempotent upserts by stable key/slug (`findOneAndUpdate(..., { upsert: true })`) and never run destructive `deleteMany({})` against unrelated collections or live attempts.
+- **Score Integrity Risk:** Clients must never submit `score`, `isCorrect`, or `userId`; time tracking and answer verification must be validated server-side.
+- **Existing Test Suite Preservation:** Phase 1–5 tests must remain unbroken; any references in `seed.js` FAQs about 5-question tracks should remain accurate or align with seeded catalogues.
+
+---
+
+#### 9. Recommendations for Checkpoint 2 (Architecture & API Contract Design)
+*Note: Proposed architecture for Checkpoint 2 — not yet implemented.*
+1. **Proposed MongoDB Models:**
+   - `AssessmentQuestion`: `{ slug (unique), category, difficulty ('beginner'|'intermediate'|'advanced'), prompt, options ([String], length 4), correctOptionIndex (Number, 0–3, select: false by default), explanation (String), tags ([String]), isActive (Boolean), timestamps }`.
+   - `AssessmentAttempt`: `{ user (ObjectId ref 'User', indexed, required), category, difficulty, status ('in-progress'|'completed'), questions ([{ question: ObjectId ref 'AssessmentQuestion', promptSnapshot, optionsSnapshot, selectedOptionIndex, correctOptionIndex, isCorrect, explanation }]), totalQuestions, correctCount, scorePercentage, proficiencyLevel ('Beginner'|'Proficient'|'Expert'), durationSeconds, startedAt, completedAt, timestamps }`.
+2. **Assessment Lifecycle & Server-Side Scoring:**
+   - **Categories/Catalogue:** `GET /api/v1/assessments/categories` (`optionalAuth` or `protect`) returning available tracks, question counts, and supported difficulties from MongoDB.
+   - **Start Attempt:** `POST /api/v1/assessments/start` (`protect` + Joi) accepts `{ category, difficulty, questionCount }` -> samples active questions -> creates `in-progress` `AssessmentAttempt` owned by `req.user._id` -> returns `{ attemptId, category, difficulty, questions (WITHOUT correctOptionIndex/explanation) }`.
+   - **Submit Attempt:** `POST /api/v1/assessments/:id/submit` (`protect` + Joi) verifies ownership `{ _id: id, user: req.user._id }` and `status === 'in-progress'` (prevents double-submission score manipulation), compares submitted `{ questionId, selectedOptionIndex }` against stored `AssessmentQuestion` answer keys server-side, computes `correctCount`, `scorePercentage`, `proficiencyLevel`, and topic gaps, persists `completed` state, and returns full review with explanations.
+   - **History & Analytics:**
+     - `GET /api/v1/assessments/history` (`protect`): paginated/filtered list of user's completed attempts (`-questions` or summary fields).
+     - `GET /api/v1/assessments/history/:id` (`protect`): detailed review of a single owned attempt (`{ _id: id, user: req.user._id }`).
+     - `DELETE /api/v1/assessments/history/:id` (`protect`): user-scoped deletion.
+     - `GET /api/v1/assessments/analytics` (`protect`): aggregated user stats (total attempts, average score, category performance) via MongoDB aggregation scoped strictly to `user: req.user._id`.
+3. **Edge Cases to Design in Checkpoint 2:**
+   - Preventing duplicate submissions of an already `completed` attempt (return HTTP `409` or `400`).
+   - Handling unanswered/partial answers safely during submission validation.
+   - Handling insufficient matching questions for a requested `(category, difficulty)` combination gracefully.
+   - Handling expired timers or abandoned `in-progress` attempts cleanly without polluting completed analytics.
+
+---
+
+#### 10. Phase 6 Checkpoint Progress
+- **Checkpoint 1:** Existing Assessment Audit — **Completed**
+- **Checkpoint 2:** Assessment Architecture & API Contract Design — **Pending**
+- **Phase 6 Overall Status:** **In Progress**
+
 
 
 
