@@ -3044,8 +3044,504 @@ Orchestrated via [`backend/scripts/verify_phase5_full_checkpoint10.js`](backend/
 
 #### 10. Phase 6 Checkpoint Progress
 - **Checkpoint 1:** Existing Assessment Audit — **Completed**
-- **Checkpoint 2:** Assessment Architecture & API Contract Design — **Pending**
+- **Checkpoint 2:** Assessment Architecture & API Contract Design — **Completed (Design Only)**
+- **Checkpoint 3:** Question Bank Model & Seed Data — **Pending**
+- **Checkpoint 4 onward:** Backend Scoring, APIs, Frontend Service & UI Integration — **Pending**
 - **Phase 6 Overall Status:** **In Progress**
+
+---
+
+### Phase 6 — Checkpoint 2: Assessment Architecture & API Contract Design
+
+**Status:** Completed (Design Only — Zero Application Code Modified)  
+**Date:** 2026-12-19  
+**Objective:** Finalize the complete MongoDB schemas, category/difficulty/question-type catalogues, immutable attempt snapshots, server-side scoring engine, deterministic recommendations, `/api/v1/assessments` REST contracts, security boundaries, and frontend integration contract prior to Phase 6 Checkpoint 3 implementation.
+
+---
+
+#### 1. Existing System Inputs Used
+- **Frontend (`frontend/src/pages/Assessment.jsx`):** Currently holds 25 hardcoded MCQs across 5 tracks (`Python`, `Machine Learning`, `SQL`, `Web Dev`, `Communication`) with inline `correct` indexes, client-side scoring, no difficulty levels, no timer, no explanations, no history/analytics/recommendations, and zero backend calls.
+- **Auth & Routing:** `/assessment` is already wrapped inside `<ProtectedRoute />` (`App.jsx` line 69); requests go through `frontend/src/api/client.js` (Bearer JWT + `credentials: 'include'`); backend uses `protect` (`middleware/auth.js`), `validate` (`middleware/validate.js`), and `ApiResponse` (`utils/apiResponse.js`).
+- **Existing Reusable Components:** `ScoreChart.jsx`, `SkillBar.jsx`, `react-hot-toast`, `framer-motion`, and `.glass-card`, `.btn-primary`, `.btn-outline`, `.badge-*` classes in `globals.css`.
+
+---
+
+#### 2. Final Category Catalogue
+Inspection of the 25 existing questions shows cohesive coverage across 5 core tracks (`Python` syntax/types, `Machine Learning` supervised/evaluation concepts, `SQL` querying/DML, `Web Dev` HTML/CSS/HTTP/JS/React Virtual DOM, `Communication` soft skills).
+
+**Catalogue Storage Decision:** Store category metadata in a **controlled backend catalogue constant (`ASSESSMENT_CATEGORIES`)** combined with live MongoDB `AssessmentQuestion` aggregation (`isActive: true`) for question counts and supported difficulties, rather than introducing an extra `AssessmentCategory` collection.  
+**Trade-off:** Eliminates redundant cross-collection joins and seed synchronization drift while ensuring only categories with seeded active questions are selectable.
+
+| Category Name | Canonical Slug | Origin & Question Coverage Plan |
+|---|---|---|
+| Python | `python` | Preserved existing track (syntax, data structures, functions, OOP/decorators) |
+| Machine Learning | `machine-learning` | Preserved existing track (classification, overfitting, CV, metrics, optimization) |
+| SQL | `sql` | Preserved existing track (filtering, joins, aggregates, distinct, DML) |
+| Web Development | `web-development` | Preserved `Web Dev` track (HTML, CSS, HTTP semantics, DOM, JS/React fundamentals) |
+| Communication | `communication` | Preserved existing track (active listening, presentations, feedback, team communication) |
+| JavaScript | `javascript` | New populated category complementing Phase 5 tech catalogue (closures, async, ES6+) |
+| React | `react` | New populated category complementing Phase 5 frontend roles (hooks, state, rendering) |
+| Node.js | `nodejs` | New populated category complementing Phase 5 backend roles (event loop, Express, REST/auth) |
+
+*Note:* Empty categories without a seeded question bank (`dbms`, `dsa`, `java`, `cpp`) are intentionally excluded in Phase 6 until dedicated question sets are authored. Each category object returned to clients includes `{ slug, name, description, icon, isActive, supportedDifficulties, totalQuestions, countsByDifficulty }`.
+
+---
+
+#### 3. Difficulty Design
+- **Supported Difficulty Enum:** `'easy'`, `'medium'`, `'hard'` (displayed as **Easy**, **Medium**, **Hard**), plus `'mixed'` supported as an assessment start option.
+- **Mixed Selection Rule:** When `difficulty === 'mixed'`, the backend samples active questions across all available difficulties (`easy`, `medium`, `hard`) within the selected `category` (striving for balanced representation when multiple difficulties exist).
+- **Question Count Rule:** `questionCount` defaults to `5` (preserving existing `"5 questions • ~5 minutes"` UX expectations) and supports `[5, 10]` (Joi range `1..20`). If `availableCount === 0` for `(category, difficulty)`, return HTTP `400`; if `1 <= availableCount < requestedCount`, cap cleanly to `availableCount` so `totalQuestions` matches returned questions accurately. `GET /categories` exposes `supportedDifficulties` and per-difficulty counts so the UI only offers populated options.
+
+---
+
+#### 4. Question Type Design
+- **Initial Enabled Type:** `'mcq-single'` (4-option, single-choice MCQ), matching existing `Assessment.jsx` UI interactions without redesigning the quiz flow.
+- **Extensible Schema Values:** `questionType` enum `['mcq-single', 'mcq-multiple', 'true-false']` (default `'mcq-single'`).
+  - `'mcq-single'`: `options` has 4 strings; `correctOptionIndex` (`0..3`); user submits `selectedOptionIndex` (`0..3` or `null`).
+  - `'true-false'` *(future, disabled in Phase 6 release)*: `options` has `['True', 'False']`; `correctOptionIndex` (`0..1`).
+  - `'mcq-multiple'` *(future, disabled in Phase 6 release)*: `correctOptionIndexes` (`[Number]`); user would submit `selectedOptionIndexes`.
+- **Enforcement:** Phase 6 seeds and queries only `questionType: 'mcq-single'` and rejects unsupported types cleanly in Joi validation until explicit multi-select/boolean UI controls are added later.
+
+---
+
+#### 5. Database Schemas
+
+##### A. `AssessmentQuestion` (`backend/src/models/AssessmentQuestion.js`)
+| Field | Type | Constraints / Validation | Default | Notes |
+|---|---|---|---|---|
+| `slug` | String | `required`, `unique`, `lowercase`, `trim`, max 120 | — | Stable idempotent upsert key |
+| `category` | String | `required`, `lowercase`, `trim`, enum of 8 active slugs | — | Indexed |
+| `difficulty` | String | `required`, `lowercase`, enum `['easy','medium','hard']` | — | Indexed |
+| `questionType` | String | `required`, enum `['mcq-single','mcq-multiple','true-false']` | `'mcq-single'` | Extensible type |
+| `prompt` | String | `required`, `trim`, non-empty, max 1000 | — | Question text |
+| `options` | `[String]` | `required`, non-empty strings, length 4 for `'mcq-single'` | — | Choice labels |
+| `correctOptionIndex` | Number | `required` (for single/TF), integer `0..3`, **`select: false`** | — | **Never exposed pre-submit** |
+| `correctOptionIndexes` | `[Number]` | optional, **`select: false`** | `undefined` | Reserved for `'mcq-multiple'` |
+| `explanation` | String | `required`, `trim`, max 1500, **`select: false`** | — | Revealed only post-submit |
+| `topic` | String | `required`, `trim`, max 120 | — | Powers topic breakdown & recommendations |
+| `tags` | `[String]` | lowercase trimmed non-empty strings | `[]` | Fine-grained weak-area grouping |
+| `isActive` | Boolean | Boolean | `true` | Soft-deactivation without breaking history |
+| `timestamps` | Mongoose | `createdAt`, `updatedAt` | auto | Audit timestamps |
+
+##### B. `AssessmentAttempt` (`backend/src/models/AssessmentAttempt.js`)
+| Field | Type | Constraints / Validation | Default | Notes |
+|---|---|---|---|---|
+| `user` | ObjectId (`User`) | `required`, `index: true` | — | Strict owner identity (`req.user._id`) |
+| `category` | String | `required`, `lowercase`, `trim` | — | Target category slug |
+| `categoryName` | String | `required`, `trim` | — | Display label snapshot |
+| `difficulty` | String | `required`, enum `['easy','medium','hard','mixed']` | — | Selected difficulty |
+| `status` | String | `required`, enum `['in-progress','completed','abandoned']` | `'in-progress'` | Prevents double submission |
+| `questions` | `[AttemptQuestionSchema]` | Embedded array (`_id: false`), min 1 | — | **Immutable snapshot per attempt** |
+| `totalQuestions` | Number | `required`, min 1 | — | Denominator for scoring |
+| `answeredCount` | Number | integer min 0 | `0` | Submitted non-null answers |
+| `correctCount` | Number | integer min 0 | `0` | Server-computed |
+| `incorrectCount` | Number | integer min 0 | `0` | Answered wrongly |
+| `unansweredCount` | Number | integer min 0 | `0` | Skipped / `null` answers |
+| `scorePercentage` | Number | `0..100` | `0` | Server-computed rounded integer |
+| `proficiencyLevel` | String | enum `['Beginner','Proficient','Expert',null]` | `null` | Server-computed from thresholds |
+| `topicBreakdown` | `[TopicStatsSchema]` | `{ topic, correct, total, accuracyPercentage }` | `[]` | Computed upon submit |
+| `durationSeconds` | Number | integer `0..86400` | `0` | Client elapsed clamped / validated |
+| `startedAt` | Date | `required` | `Date.now` | Server creation timestamp |
+| `completedAt` | Date | nullable | `null` | Set on server upon submit |
+| `timestamps` | Mongoose | `createdAt`, `updatedAt` | auto | Indexed for history |
+
+**Attempt Question Snapshot Subdocument (`questions[]`):**
+- `{ question (ObjectId ref AssessmentQuestion), questionType, difficulty, prompt, options ([String]), topic, tags ([String]), selectedOptionIndex (Number|null, default null), correctOptionIndex (Number, select: false — populated & revealed on 'completed'), isCorrect (Boolean|null, default null), explanation (String, select: false — populated & revealed on 'completed') }`.
+
+---
+
+#### 6. Snapshot Strategy & Attempt Lifecycle
+- **Why Snapshots Are Mandatory:** If seeded `AssessmentQuestion` wording, options, or active state are revised later (or deactivated via `isActive: false`), historical attempts must continue rendering exact prompts, options, user choices, and explanations accurately.
+- **Pre-Submission Security Guarantee:** When `startAssessment` returns questions, it builds the response DTO using ONLY `{ questionId, questionType, difficulty, prompt, options, topic }` and **never** selects or serializes `correctOptionIndex` or `explanation`. Even on `AssessmentAttempt`, `correctOptionIndex` and `explanation` use `select: false` and remain omitted while `status !== 'completed'`.
+- **Lifecycle Flow:**
+  1. User views `GET /categories` and selects `(category, difficulty, questionCount)`.
+  2. `POST /start` validates input -> samples active `'mcq-single'` questions -> creates `in-progress` `AssessmentAttempt` owned by `req.user._id` -> returns `{ attemptId, ..., questions }` (without answer keys).
+  3. User navigates through questions in React state (can move Next/Previous and change choices before final submit, or answer and review).
+  4. User clicks Submit -> `POST /:id/submit` verifies `{ _id: id, user: req.user._id }` and `status === 'in-progress'` -> validates all submitted `questionId`s belong to `attempt.questions` (rejecting duplicates/unknown IDs) -> fetches `correctOptionIndex` and `explanation` from `AssessmentQuestion` (with snapshot fallback) -> computes exact server score -> updates `attempt` to `completed` -> returns scored attempt, `topicBreakdown`, and triggered recommendations.
+  5. User views persistent history (`GET /history`), inspects past attempts (`GET /history/:id`), deletes attempts (`DELETE /history/:id`), or checks `GET /analytics` & `GET /recommendations`.
+
+---
+
+#### 7. Server-Side Scoring Formula & Proficiency Thresholds
+- Implemented in an Express-independent pure service (`backend/src/services/assessment.service.js`):
+  - `scorePercentage = Math.min(100, Math.max(0, Math.round((correctCount / totalQuestions) * 100)))`
+  - `unansweredCount` = questions where `selectedOptionIndex === null` or omitted (`isCorrect = false`; still counts in `totalQuestions` denominator so skipping cannot inflate scores).
+  - **Proficiency Boundaries (consistent with `Assessment.jsx`):**
+    - `scorePercentage >= 80` → `'Expert'`
+    - `60 <= scorePercentage <= 79` → `'Proficient'`
+    - `scorePercentage < 60` → `'Beginner'`
+
+---
+
+#### 8. Final API Contracts (`/api/v1/assessments`)
+All endpoints conform strictly to `ApiResponse` (`{ success, message, data, [errors] }`).  
+*Route Ordering Rule:* Declare `/categories`, `/start`, `/history`, `/history/:id`, `/analytics`, `/recommendations` before `/:id/submit` to avoid Express param collisions.
+
+| Method | Full URL | Auth | Purpose | Success Status |
+|---|---|---|---|---|
+| `GET` | `/api/v1/assessments/categories` | `optionalAuth` | List active categories, difficulties & live active question counts | `200 OK` |
+| `POST` | `/api/v1/assessments/start` | `protect` | Start `in-progress` attempt with safe randomized questions | `201 Created` |
+| `POST` | `/api/v1/assessments/:id/submit` | `protect` | Submit answers, run server-side scoring, persist `completed` attempt | `200 OK` |
+| `GET` | `/api/v1/assessments/history` | `protect` | Paginated, filterable list of user's attempts (summary only, no snapshots) | `200 OK` |
+| `GET` | `/api/v1/assessments/history/:id` | `protect` | Retrieve single owned attempt (with explanations iff `status === 'completed'`) | `200 OK` |
+| `DELETE` | `/api/v1/assessments/history/:id` | `protect` | Delete single owned attempt | `200 OK` |
+| `GET` | `/api/v1/assessments/analytics` | `protect` | Aggregated user-scoped scores, category & difficulty stats, recent trend | `200 OK` |
+| `GET` | `/api/v1/assessments/recommendations` | `protect` | Deterministic rule-based weak-topic & next-assessment recommendations | `200 OK` |
+
+##### Detailed Endpoint Specifications & Examples
+
+**1. `GET /api/v1/assessments/categories`** (`optionalAuth`)
+- **Validation:** None required. Queries `AssessmentQuestion.aggregate([{ $match: { isActive: true, questionType: 'mcq-single' } }, ...])`.
+- **Success `200` Response:**
+  ```json
+  {
+    "success": true,
+    "message": "Assessment categories fetched successfully",
+    "data": {
+      "categories": [
+        {
+          "slug": "python",
+          "name": "Python",
+          "description": "Core Python syntax, data structures, functions, and OOP concepts.",
+          "icon": "🐍",
+          "isActive": true,
+          "supportedDifficulties": ["easy", "medium", "hard"],
+          "totalQuestions": 15,
+          "countsByDifficulty": { "easy": 5, "medium": 5, "hard": 5 }
+        }
+      ]
+    }
+  }
+  ```
+
+**2. `POST /api/v1/assessments/start`** (`protect` + Joi `startAssessmentSchema`)
+- **Joi Body:** `{ category: valid category slug (required), difficulty: 'easy'|'medium'|'hard'|'mixed' (default 'mixed'), questionCount: integer 1..20 (default 5) }`. Strips unknown fields (`userId`, etc.).
+- **DB Operations:** Counts matching active questions; samples randomized set (`$sample` or Fisher-Yates); creates `AssessmentAttempt` with `user: req.user._id`, `status: 'in-progress'`.
+- **Success `201` Response:**
+  ```json
+  {
+    "success": true,
+    "message": "Assessment started successfully",
+    "data": {
+      "attempt": {
+        "_id": "66f100000000000000000101",
+        "category": "python",
+        "categoryName": "Python",
+        "difficulty": "easy",
+        "status": "in-progress",
+        "totalQuestions": 5,
+        "startedAt": "2026-12-19T06:30:00.000Z",
+        "questions": [
+          {
+            "questionId": "66f100000000000000000011",
+            "questionType": "mcq-single",
+            "difficulty": "easy",
+            "topic": "Data Types",
+            "prompt": "What is the output of: print(type([]))?",
+            "options": ["<class 'list'>", "<class 'array'>", "<class 'tuple'>", "<class 'dict'>"]
+          }
+        ]
+      }
+    }
+  }
+  ```
+- **Errors:** `400` invalid category/difficulty or 0 questions available; `401` unauthenticated.
+
+**3. `POST /api/v1/assessments/:id/submit`** (`protect` + Joi param `id` + Joi body `submitAssessmentSchema`)
+- **Joi Body:**
+  ```json
+  {
+    "answers": [
+      { "questionId": "66f100000000000000000011", "selectedOptionIndex": 0 },
+      { "questionId": "66f100000000000000000012", "selectedOptionIndex": null }
+    ],
+    "durationSeconds": 185
+  }
+  ```
+  - `answers`: array (optional empty or partial allowed up to `totalQuestions`, each item `{ questionId (24-hex ObjectId, required), selectedOptionIndex (integer 0..3 or null, required) }`). Rejects duplicate `questionId` values and rejects any `questionId` not present in `attempt.questions` with `400`.
+  - Strips/rejects any client `score`, `correctCount`, `isCorrect`, `userId`.
+- **Ownership & Status Checks:** `AssessmentAttempt.findOne({ _id: id, user: req.user._id })` → `404` if missing or owned by another user. If `status === 'completed'`, return HTTP `409 Conflict` (`ApiResponse.error(res, 'Assessment attempt has already been submitted', 409)`).
+- **Success `200` Response:**
+  ```json
+  {
+    "success": true,
+    "message": "Assessment submitted and scored successfully",
+    "data": {
+      "attempt": {
+        "_id": "66f100000000000000000101",
+        "category": "python",
+        "categoryName": "Python",
+        "difficulty": "easy",
+        "status": "completed",
+        "totalQuestions": 5,
+        "answeredCount": 5,
+        "correctCount": 4,
+        "incorrectCount": 1,
+        "unansweredCount": 0,
+        "scorePercentage": 80,
+        "proficiencyLevel": "Expert",
+        "durationSeconds": 185,
+        "startedAt": "2026-12-19T06:30:00.000Z",
+        "completedAt": "2026-12-19T06:33:05.000Z",
+        "topicBreakdown": [
+          { "topic": "Data Types", "correct": 2, "total": 2, "accuracyPercentage": 100 }
+        ],
+        "questions": [
+          {
+            "questionId": "66f100000000000000000011",
+            "questionType": "mcq-single",
+            "difficulty": "easy",
+            "topic": "Data Types",
+            "prompt": "What is the output of: print(type([]))?",
+            "options": ["<class 'list'>", "<class 'array'>", "<class 'tuple'>", "<class 'dict'>"],
+            "selectedOptionIndex": 0,
+            "correctOptionIndex": 0,
+            "isCorrect": true,
+            "explanation": "In Python, [] instantiates a built-in mutable list object."
+          }
+        ]
+      },
+      "recommendations": [
+        {
+          "category": "python",
+          "categoryName": "Python",
+          "topic": "Functions & Decorators",
+          "correct": 0,
+          "total": 1,
+          "accuracyPercentage": 0,
+          "priority": "high",
+          "reason": "Answered 0 out of 1 question correctly in Functions & Decorators.",
+          "suggestedAction": "Review Functions & Decorators fundamentals and retry a Python assessment."
+        }
+      ]
+    }
+  }
+  ```
+- **Errors:** `400` malformed ID, duplicate/foreign `questionId`, invalid option index; `401` unauthenticated; `404` missing/unowned attempt; `409` already completed.
+
+**4. `GET /api/v1/assessments/history`** (`protect` + Joi query)
+- **Query Params:** `category` (optional), `difficulty` (optional), `status` (`'completed'|'in-progress'|'abandoned'|'all'`, default `'completed'`), `page` (min 1, default 1), `limit` (1..50, default 10).
+- **DB Operations:** `AssessmentAttempt.find({ user: req.user._id, ...filters }).select('-questions').sort({ completedAt: -1, createdAt: -1 }).skip().limit()` + `countDocuments`. (Never returns `questions` snapshots in list response.)
+- **Success `200` Response:**
+  ```json
+  {
+    "success": true,
+    "message": "Assessment history fetched successfully",
+    "data": {
+      "attempts": [
+        {
+          "_id": "66f100000000000000000101",
+          "category": "python",
+          "categoryName": "Python",
+          "difficulty": "easy",
+          "status": "completed",
+          "totalQuestions": 5,
+          "correctCount": 4,
+          "scorePercentage": 80,
+          "proficiencyLevel": "Expert",
+          "durationSeconds": 185,
+          "completedAt": "2026-12-19T06:33:05.000Z",
+          "createdAt": "2026-12-19T06:30:00.000Z"
+        }
+      ],
+      "pagination": { "total": 1, "page": 1, "limit": 10, "pages": 1 }
+    }
+  }
+  ```
+
+**5. `GET /api/v1/assessments/history/:id`** (`protect` + Joi param `id`)
+- **Ownership:** `AssessmentAttempt.findOne({ _id: id, user: req.user._id })` → `404` if missing/unowned. Explicitly fetches `+questions.correctOptionIndex +questions.explanation` **only if** `attempt.status === 'completed'`.
+- **Success `200`:** `{ attempt: { ...fullAttemptWithReviewIfCompleted } }`. Errors: `400`, `401`, `404`.
+
+**6. `DELETE /api/v1/assessments/history/:id`** (`protect` + Joi param `id`)
+- **Ownership:** `AssessmentAttempt.findOneAndDelete({ _id: id, user: req.user._id })` → `404` if missing/unowned.
+- **Success `200`:** `{ success: true, message: "Assessment attempt deleted successfully", data: null }`. Errors: `400`, `401`, `404`.
+
+**7. `GET /api/v1/assessments/analytics`** (`protect`)
+- **Aggregation Pipeline:** Matches strictly `{ user: req.user._id, status: 'completed' }`. Empty history returns zeroed metrics cleanly (`totalCompletedAttempts: 0`, `averageScore: 0`, `highestScore: 0`, `latestScore: null`, empty arrays).
+- **Success `200` Response:**
+  ```json
+  {
+    "success": true,
+    "message": "Assessment analytics fetched successfully",
+    "data": {
+      "totalCompletedAttempts": 3,
+      "averageScore": 73,
+      "highestScore": 100,
+      "latestScore": 80,
+      "categoryPerformance": [
+        { "category": "python", "categoryName": "Python", "attempts": 2, "averageScore": 90, "bestScore": 100 }
+      ],
+      "difficultyPerformance": [
+        { "difficulty": "easy", "attempts": 2, "averageScore": 90 }
+      ],
+      "recentTrend": [
+        { "attemptId": "...", "category": "python", "difficulty": "easy", "scorePercentage": 80, "completedAt": "..." }
+      ]
+    }
+  }
+  ```
+
+**8. `GET /api/v1/assessments/recommendations`** (`protect`)
+- **Deterministic Computation:** Analyzes completed attempts for `req.user._id`, groups missed questions by `(category, topic)`, computes priority (`'high'` for accuracy < 50%, `'medium'` for 50%–69%), and suggests next difficulty progression (`easy` → `medium` → `hard` when score ≥ 80%). Returns `{ recommendations: [], status: 'insufficient-data', suggestedNextAssessment: null }` when no completed attempts exist.
+- **Success `200` Response:**
+  ```json
+  {
+    "success": true,
+    "message": "Assessment recommendations generated successfully",
+    "data": {
+      "status": "success",
+      "recommendations": [
+        {
+          "category": "sql",
+          "categoryName": "SQL",
+          "topic": "Window & Aggregate Functions",
+          "correct": 1,
+          "total": 3,
+          "accuracyPercentage": 33,
+          "priority": "high",
+          "reason": "Answered 1 out of 3 questions correctly in SQL (Window & Aggregate Functions).",
+          "suggestedAction": "Review aggregate vs scalar SQL functions and practice SQL queries at medium difficulty."
+        }
+      ],
+      "suggestedNextAssessment": {
+        "category": "python",
+        "categoryName": "Python",
+        "difficulty": "medium",
+        "reason": "You scored 80%+ on Python (easy); try medium difficulty next."
+      }
+    }
+  }
+  ```
+
+---
+
+#### 9. Security & Ownership Architecture
+- Consistent with Phase 1–5 conventions:
+  - Every attempt creation, submission, history read/delete, analytics, and recommendation endpoint uses `protect` (`401` on missing/invalid/expired JWT).
+  - User identity comes strictly from `req.user._id`; any client-supplied `userId` is stripped by Joi (`stripUnknown: true`) and ignored.
+  - All per-attempt queries use `{ _id: id, user: req.user._id }`, returning HTTP `404` on cross-user access (preventing IDOR resource enumeration).
+  - ObjectId parameters validate against `/^[0-9a-fA-F]{24}$/` (HTTP `400` on malformed IDs).
+  - Answer keys (`correctOptionIndex`) and `explanation` use `select: false` plus DTO omission pre-submit, and duplicate submits return `409 Conflict`.
+
+---
+
+#### 10. Frontend Integration Contract
+- **Planned API Service Module (`frontend/src/api/assessment.js`, using `api` from `./client.js`):**
+  - `getAssessmentCategoriesApi()`
+  - `startAssessmentApi({ category, difficulty, questionCount })`
+  - `submitAssessmentApi(attemptId, { answers, durationSeconds })`
+  - `getAssessmentHistoryApi(params = {})`
+  - `getAssessmentByIdApi(id)`
+  - `deleteAssessmentAttemptApi(id)`
+  - `getAssessmentAnalyticsApi()`
+  - `getAssessmentRecommendationsApi()`
+- **UI States Preserving ResuPrep Design System (`.glass-card`, `.btn-primary`, `.btn-outline`, `.badge-*`, `ScoreChart`, `SkillBar`, `toast`):**
+  1. Category & difficulty selection (`mixed`/`easy`/`medium`/`hard` + count) with skeleton loader, error & retry.
+  2. Active quiz runner (`currentQ` navigation, elapsed duration counter, selectable options without instant client-side cheating, confirm/submit button with pending duplicate-submit lock).
+  3. Server-scored result view (`ScoreChart`, proficiency badge, `topicBreakdown` via `SkillBar`, full per-question review showing user choice vs correct answer + explanation, and grounded recommendations).
+  4. Persistent History & Analytics tabs/sections (paginated list, view past review detail modal/view, delete attempt with feedback, analytics summary, empty states).
+  5. Zero `localStorage` usage for questions, attempts, or scores (`client.js` handles auth headers transparently).
+
+---
+
+#### 11. Architecture Diagrams
+
+##### A. Database Relationship Diagram
+```mermaid
+erDiagram
+  User ||--o{ AssessmentAttempt : "owns (user ref)"
+  AssessmentQuestion ||--o{ AssessmentAttempt : "snapshotted into questions[]"
+  User {
+    ObjectId _id
+    String name
+    String email
+  }
+  AssessmentQuestion {
+    ObjectId _id
+    String slug
+    String category
+    String difficulty
+    String questionType
+    String prompt
+    Array options
+    Number correctOptionIndex
+    String explanation
+    String topic
+    Boolean isActive
+  }
+  AssessmentAttempt {
+    ObjectId _id
+    ObjectId user
+    String category
+    String difficulty
+    String status
+    Array questions
+    Number totalQuestions
+    Number correctCount
+    Number scorePercentage
+    String proficiencyLevel
+    Number durationSeconds
+  }
+```
+
+##### B. Assessment Data Flow
+```mermaid
+flowchart LR
+  UI["Assessment.jsx + ScoreChart + SkillBar"] --> FE_API["api/assessment.js"]
+  FE_API --> Client["api/client.js (JWT + credentials)"]
+  Client --> Router["/api/v1/assessments routes"]
+  Router --> Auth["protect + validate (Joi)"]
+  Auth --> Ctrl["assessment.controller.js"]
+  Ctrl --> Svc["assessment.service.js (scoring + analytics + rules)"]
+  Svc --> DB[("MongoDB: AssessmentQuestion & AssessmentAttempt")]
+  DB --> Ctrl --> Client --> UI
+```
+
+##### C. Assessment Lifecycle
+```mermaid
+flowchart TD
+  Start["1. Select Category, Difficulty & Count"] --> CreateAttempt["2. POST /assessments/start (status: in-progress)"]
+  CreateAttempt --> SafePayload["3. Return safe questions (no correctOptionIndex)"]
+  SafePayload --> Answer["4. User answers questions (Next/Prev navigation)"]
+  Answer --> Submit["5. POST /assessments/:id/submit"]
+  Submit --> Score["6. Server validates IDs & scores against Question Bank"]
+  Score --> Persist["7. Save completed snapshot, score, level & breakdown"]
+  Persist --> Display["8. Display ScoreChart, Review + Explanations & Recommendations"]
+  Display --> History["9. Revisit via GET /history, /history/:id & /analytics"]
+```
+
+---
+
+#### 12. Indexing, Seeding Strategy & Edge Cases
+- **Indexes:**
+  - `AssessmentQuestion`: `{ slug: 1 }` (`unique: true`), `{ category: 1, difficulty: 1, questionType: 1, isActive: 1 }`, `{ isActive: 1 }`.
+  - `AssessmentAttempt`: `{ user: 1, createdAt: -1 }`, `{ user: 1, status: 1, completedAt: -1 }`, `{ user: 1, category: 1, status: 1 }`.
+- **Idempotent Seeding (`backend/scripts/seed_assessments.js`):**
+  - Upserts every question by `slug` (`findOneAndUpdate({ slug }, { $set: q }, { upsert: true, runValidators: true, setDefaultsOnInsert: true })`). Never runs `deleteMany({})`. Retired questions set `isActive: false` so historical snapshots stay intact.
+- **Design Mistake Review & Mitigations:**
+  - *In-progress abandonment / refresh:* Completed history & analytics filter `status: 'completed'`, preventing unfinished starts from skewing averages.
+  - *Question bank edits during active quiz:* Attempt stores `prompt`, `options`, `topic`, `difficulty` snapshots at start; scoring checks DB answer key with snapshot fallback.
+  - *Zero fabricated metrics:* Never uses `Math.random()` for scores or recommendations, never reads `userId` from body, never exposes answers pre-submission.
+
+---
+
+#### 13. Decisions Deferred & Dependencies for Checkpoint 3
+- **Deferred Beyond Phase 6 Initial Release:** `'mcq-multiple'` and `'true-false'` UI renderers; resuming `in-progress` attempts across page reloads (optional future UX); AI-generated dynamic question authoring; Phase 10 `localStorage.token` security hardening.
+- **Dependencies Ready for Checkpoint 3 (Question Bank Model & Seed Data):**
+  1. Create `backend/src/models/AssessmentQuestion.js` & `backend/src/models/AssessmentAttempt.js` (or `AssessmentQuestion.js` first in CP3, `AssessmentAttempt.js` in CP3/CP4 per checkpoint plan).
+  2. Author 15+ questions per category (or `>= 5` per difficulty Easy/Medium/Hard across the 8 approved categories, preserving all 25 original `Assessment.jsx` questions seamlessly!).
+  3. Create idempotent `backend/scripts/seed_assessments.js`, register `seed:assessments` in `backend/package.json`, and build Checkpoint 3 model/seed verification tests.
+
+---
+
+#### 14. Updated Phase 6 Progress
+- **Checkpoint 1:** Existing Assessment Audit — **Completed**
+- **Checkpoint 2:** Assessment Architecture & API Contract Design — **Completed (Design Only)**
+- **Checkpoint 3:** Question Bank Model & Seed Data — **Pending**
+- **Checkpoint 4 onward:** Server Scoring, APIs, Frontend Service & UI Integration — **Pending**
+- **Phase 6 Overall Status:** **In Progress**
+
 
 
 
