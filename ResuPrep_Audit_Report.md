@@ -3538,9 +3538,87 @@ flowchart TD
 #### 14. Updated Phase 6 Progress
 - **Checkpoint 1:** Existing Assessment Audit — **Completed**
 - **Checkpoint 2:** Assessment Architecture & API Contract Design — **Completed (Design Only)**
-- **Checkpoint 3:** Question Bank Model & Seed Data — **Pending**
+- **Checkpoint 3:** Question Bank Model & Seed Data — **Completed**
 - **Checkpoint 4 onward:** Server Scoring, APIs, Frontend Service & UI Integration — **Pending**
 - **Phase 6 Overall Status:** **In Progress**
+
+---
+
+### Phase 6 — Checkpoint 3: Question Bank Model & Seed Data
+
+#### 1. Implementation Summary
+Phase 6 Checkpoint 3 implemented the persistent MongoDB Skill Assessment Question Bank, idempotent upsert seeding across all 8 approved categories and 3 difficulty levels, schema/security verification tests, and audit reporting without modifying frontend UI code, API controllers/routes, or any Phase 1–5 modules.
+
+#### 2. Files Created & Modified
+- **Created:** `backend/src/models/AssessmentQuestion.js` — Mongoose schema, strict validators (compatible with both `.save()`/`.validate()` and `findOneAndUpdate(..., { runValidators: true })` via `getSiblingField`), answer-key `select: false` protection, `marks` field, pre-validate normalization, and indexes.
+- **Created:** `backend/scripts/seed_assessments.js` — Idempotent upsert seed script (`seedAssessments`, `assessmentQuestions`, `ASSESSMENT_CATEGORIES`) containing 120 `mcq-single` questions.
+- **Created:** `backend/scripts/verify_assessment_question_bank.js` — Automated 35-test verification suite covering validation rules, seed matrix coverage, legacy 25-question AST comparison against `frontend/src/pages/Assessment.jsx`, idempotency, answer-key secrecy (`select: false`), and indexes.
+- **Modified:** `backend/package.json` — Added npm scripts `"seed:assessments": "node scripts/seed_assessments.js"` and `"test:assessment-bank": "node scripts/verify_assessment_question_bank.js"`.
+- **Untouched:** `frontend/src/pages/Assessment.jsx` and all Phase 1–5 application files remain unmodified.
+
+#### 3. AssessmentQuestion Schema & Validation
+`backend/src/models/AssessmentQuestion.js` exports `AssessmentQuestion` along with `APPROVED_CATEGORIES`, `APPROVED_DIFFICULTIES`, and `APPROVED_QUESTION_TYPES`:
+- `slug`: `String`, required, unique, lowercase, trimmed, max 120 chars, non-blank validator.
+- `category`: `String`, required, lowercase, trimmed, enum (`python`, `machine-learning`, `sql`, `web-development`, `communication`, `javascript`, `react`, `nodejs`).
+- `difficulty`: `String`, required, lowercase, trimmed, enum (`easy`, `medium`, `hard`). (`mixed` is strictly an assessment selection mode and rejected at the model layer.)
+- `questionType`: `String`, required, lowercase, trimmed, enum (`mcq-single`, `mcq-multiple`, `true-false`), default `mcq-single`.
+- `prompt`: `String`, required, trimmed, non-empty, max 1000 chars.
+- `options`: `[String]`, required, non-empty strings; enforces exact count by type (`4` for `mcq-single`, `2` for `true-false`, `2..6` for `mcq-multiple`).
+- `correctOptionIndex`: `Number`, `select: false`, conditionally required for `mcq-single` and `true-false`, non-negative integer strictly within `0..options.length - 1`.
+- `correctOptionIndexes`: `[Number]`, default `undefined`, `select: false` (reserved for future `mcq-multiple` support).
+- `explanation`: `String`, required, trimmed, non-empty, max 1500 chars, `select: false`.
+- `topic`: `String`, required, trimmed, non-empty, max 120 chars.
+- `tags`: `[String]`, default `[]`, trimmed & lowercased in `pre('validate')`, rejects empty strings.
+- `marks`: `Number`, required, default `1`, must be finite and strictly `> 0`. Preserves the approved equal-weight scoring model (`1` mark per question) across all 120 initial items while allowing future weighted scoring extensions in later versions without breaking the equal-weight contract.
+- `isActive`: `Boolean`, default `true`.
+- `timestamps`: `true` (`createdAt`, `updatedAt`).
+
+#### 4. Indexes & Query Performance
+MongoDB collection `assessmentquestions` has 4 verified indexes:
+1. `_id_` (default primary key)
+2. `slug_1` (unique index on `slug` for idempotent upserts and duplicate-slug rejection with `E11000`)
+3. `category_1_difficulty_1_questionType_1_isActive_1` (compound index for active quiz question sampling by category/difficulty/type)
+4. `isActive_1` (index for filtering active question bank records)
+
+#### 5. Seed Distribution & Legacy Question Migration
+Seeding command: `npm --prefix backend run seed:assessments` (upsert-by-`slug` using `findOneAndUpdate(..., { upsert: true, new: true, runValidators: true, setDefaultsOnInsert: true })`; zero `deleteMany({})` calls).
+
+| Category (`slug`) | Easy | Medium | Hard | Total |
+|---|---|---|---|---|
+| Python (`python`) | 5 | 5 | 5 | 15 |
+| Machine Learning (`machine-learning`) | 5 | 5 | 5 | 15 |
+| SQL (`sql`) | 5 | 5 | 5 | 15 |
+| Web Development (`web-development`) | 5 | 5 | 5 | 15 |
+| Communication (`communication`) | 5 | 5 | 5 | 15 |
+| JavaScript (`javascript`) | 5 | 5 | 5 | 15 |
+| React (`react`) | 5 | 5 | 5 | 15 |
+| Node.js (`nodejs`) | 5 | 5 | 5 | 15 |
+| **Total** | **40** | **40** | **40** | **120** |
+
+All 25 legacy hardcoded MCQs from `frontend/src/pages/Assessment.jsx` were preserved verbatim (prompts, option arrays, and `correctOptionIndex`) and verified dynamically (`25/25`). Two nuanced legacy wordings were flagged with clarifying post-submission explanations rather than altering legacy prompts/answer keys:
+- `ml-easy-cross-validation-purpose`: distinguishes `'Model evaluation'` (index `1`, direct purpose) vs `'Hyperparameter tuning'` (downstream use).
+- `webdev-medium-http-idempotent`: clarifies that among `['POST', 'PATCH', 'GET', 'None']`, `'GET'` (index `2`) is idempotent (and safe) while `POST` and `PATCH` are generally not.
+
+#### 6. Answer-Key Security Verification
+Confirmed against live MongoDB (`AssessmentQuestion.findOne` / `findById` without explicit projection):
+- `correctOptionIndex`: omitted (`undefined`)
+- `correctOptionIndexes`: omitted (`undefined`)
+- `explanation`: omitted (`undefined`)
+Explicit server-only projection (`.select('+correctOptionIndex +explanation')`) retrieves both fields accurately for server-side grading in Checkpoint 4+.
+
+#### 7. Verification & Regression Results
+All checks ran after final Checkpoint 3 edits against local MongoDB (`127.0.0.1:27017/ResuPrep`):
+- **Syntax checks (`node -c`):** Passed (`exit code 0`) for `AssessmentQuestion.js`, `seed_assessments.js`, and `verify_assessment_question_bank.js`.
+- **Seed (`npm --prefix backend run seed:assessments`):** Passed (`exit code 0`) — `Total: 120`, initial insert `120`, subsequent re-runs `0` inserted / `120` updated (100% idempotent; unrelated `jobs (15)` and `templates (8)` preserved).
+- **Checkpoint 3 Verification (`npm --prefix backend run test:assessment-bank`):** **35/35 PASSED** (0 failed) covering validation (Tests 01–16), seeding/distribution/25-question AST parity/idempotency/collection safety (Tests 17–28), answer security `select: false` (Tests 29–32), and indexes (Tests 33–35).
+- **Phase 5 Full Regression (`npm --prefix backend run test:phase5:full`):** **7/7 suites, 204/204 assertions PASSED** (0 failed, 0 skipped).
+- **Phase 1–4 Regressions:** `verify_phase1_complete.js` (passed), `verify_phase2_checkpoint7.js` (**14/14 PASSED**), `verify_phase3_full_checkpoint8.js` (**30/30 PASSED**), `verify_phase4_checkpoint9.js` (**16/16 PASSED**). Note: existing OpenAI integration tests in Phase 2/3/4 logs triggered the backend's deterministic fallback due to `gpt-3.5-turbo` deprecation `404` on the configured OpenAI key.
+- **Frontend Production Build (`npm run build` in `frontend/`):** Passed (`✓ 826 modules transformed`, `✓ built in 10.11s`, exit code 0).
+
+#### 8. Known Limitations & Next Checkpoint Handoff
+- Only `mcq-single` questions (4 options each) are seeded and active in Checkpoint 3; `mcq-multiple` and `true-false` remain schema-ready extensions for future releases.
+- Legacy hardcoded `questionBank` in `frontend/src/pages/Assessment.jsx` remains intact until Phase 6 frontend API integration in subsequent checkpoints.
+- **Phase 6 Progress Status:** Checkpoint 1 **Completed**, Checkpoint 2 **Completed (Design Only)**, Checkpoint 3 **Completed**, Checkpoint 4 **Pending**, Phase 6 Overall Status **In Progress**.
 
 
 
