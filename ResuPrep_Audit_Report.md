@@ -3539,7 +3539,8 @@ flowchart TD
 - **Checkpoint 1:** Existing Assessment Audit — **Completed**
 - **Checkpoint 2:** Assessment Architecture & API Contract Design — **Completed (Design Only)**
 - **Checkpoint 3:** Question Bank Model & Seed Data — **Completed**
-- **Checkpoint 4 onward:** Server Scoring, APIs, Frontend Service & UI Integration — **Pending**
+- **Checkpoint 4:** Assessment Attempt Model — **Completed**
+- **Checkpoint 5 onward:** Server Scoring, APIs, Frontend Service & UI Integration — **Pending**
 - **Phase 6 Overall Status:** **In Progress**
 
 ---
@@ -3618,7 +3619,73 @@ All checks ran after final Checkpoint 3 edits against local MongoDB (`127.0.0.1:
 #### 8. Known Limitations & Next Checkpoint Handoff
 - Only `mcq-single` questions (4 options each) are seeded and active in Checkpoint 3; `mcq-multiple` and `true-false` remain schema-ready extensions for future releases.
 - Legacy hardcoded `questionBank` in `frontend/src/pages/Assessment.jsx` remains intact until Phase 6 frontend API integration in subsequent checkpoints.
-- **Phase 6 Progress Status:** Checkpoint 1 **Completed**, Checkpoint 2 **Completed (Design Only)**, Checkpoint 3 **Completed**, Checkpoint 4 **Pending**, Phase 6 Overall Status **In Progress**.
+- **Phase 6 Progress Status:** Checkpoint 1 **Completed**, Checkpoint 2 **Completed (Design Only)**, Checkpoint 3 **Completed**, Checkpoint 4 **Completed**, Checkpoint 5 **Pending**, Phase 6 Overall Status **In Progress**.
+
+---
+
+### Phase 6 — Checkpoint 4: Assessment Attempt Model
+
+#### 1. Implementation Summary
+Phase 6 Checkpoint 4 implemented the MongoDB/Mongoose `AssessmentAttempt` model for authenticated skill assessment session persistence, immutable question snapshots, score/count invariants, answer-key secrecy (`select: false`), user-isolated compound indexing, and comprehensive schema/persistence/isolation verification tests—without implementing scoring services, controllers, routes, or frontend changes.
+
+#### 2. Files Created & Modified
+- **Created:** `backend/src/models/AssessmentAttempt.js` — Exports `AssessmentAttempt` plus `APPROVED_ATTEMPT_DIFFICULTIES`, `APPROVED_ATTEMPT_STATUSES`, and `APPROVED_PROFICIENCY_LEVELS`; imports `APPROVED_CATEGORIES` and `APPROVED_DIFFICULTIES` directly from `AssessmentQuestion.js`.
+- **Created:** `backend/scripts/verify_assessment_attempt_model.js` — Automated 35-test verification suite testing schema validation, persistence, `select: false` protection, User A vs. User B isolation, and compound indexes with isolated test-user/attempt cleanup.
+- **Modified:** `backend/package.json` — Added npm script `"test:assessment-attempt": "node scripts/verify_assessment_attempt_model.js"`.
+- **Untouched:** `AssessmentQuestion.js`, controllers, routes, services, `frontend/src/pages/Assessment.jsx`, and all Phase 1–5 files.
+
+#### 3. AssessmentAttempt Schema, Snapshot Design & Reconciliations
+- **Configuration & Ownership:**
+  - `user` (`ObjectId`, ref `'User'`, required — future endpoints assign from `req.user._id`, never client payload).
+  - `category` (required lowercase trimmed enum from `APPROVED_CATEGORIES`).
+  - `difficulty` (required lowercase trimmed enum `['easy', 'medium', 'hard', 'mixed']`).
+  - `status` (required lowercase trimmed enum `['in-progress', 'completed']`, default `'in-progress'`). Reconciled from Checkpoint 2 by dropping `'abandoned'` per Checkpoint 4's explicit two-state specification.
+- **Embedded Question Snapshots (`questions[]`, `{ _id: false }`, non-empty array min 1):**
+  - `question` (`ObjectId`, ref `'AssessmentQuestion'`, required)
+  - `promptSnapshot` (`String`, required, trimmed, non-empty, max 1000)
+  - `optionsSnapshot` (`[String]`, required, min 2 non-empty trimmed strings)
+  - `topicSnapshot` (`String`, required, trimmed, non-empty, max 120)
+  - `difficultySnapshot` (`String`, required enum `['easy', 'medium', 'hard']` — rejects `'mixed'`)
+  - `marks` (`Number`, required, finite `> 0`, default `1`)
+  - `selectedOptionIndex` (`Number | null`, default `null`, integer in `0..optionsSnapshot.length - 1`)
+  - `correctOptionIndex` (`Number | null`, default `null`, **`select: false`**, integer in `0..optionsSnapshot.length - 1`)
+  - `isCorrect` (`Boolean | null`, default `null`)
+  - `explanation` (`String | null`, default `null`, trimmed, max 1500, **`select: false`**, non-blank when string)
+  - *Note:* Reconciled field names to Checkpoint 4's `*Snapshot` convention and omitted derived fields (`categoryName`, `answeredCount`, `topicBreakdown`) so `topicBreakdown` can be computed cleanly from `questions[].topicSnapshot` in Checkpoint 6 without duplicate persistence.
+- **Score, Counts & Timestamps:**
+  - `totalQuestions` (required positive integer matching `questions.length`), `totalMarks` (required finite `>= 0` matching snapshot marks sum), `earnedMarks` (`>= 0`, `<= totalMarks`), `correctCount`, `incorrectCount`, `unansweredCount` (non-negative integers), `scorePercentage` (`0..100`), `proficiencyLevel` (`'Beginner' | 'Proficient' | 'Expert' | null`, default `null`).
+  - `startedAt` (`Date`, required, default `Date.now`), `completedAt` (`Date | null`, default `null`), `durationSeconds` (non-negative integer, default `0`), plus Mongoose `timestamps` (`createdAt`, `updatedAt`).
+
+#### 4. Validation Rules & Layer Responsibilities
+- **Enforced in Mongoose Schema (Document `.save()`/`.validate()` and `findOneAndUpdate` via `getSiblingField`):**
+  - Rejects missing/malformed `user`, unsupported `category`/`difficulty`/`status`, empty `questions[]`, missing/malformed `question` refs, `'mixed'` in `difficultySnapshot`, out-of-bounds/negative/float `selectedOptionIndex` or `correctOptionIndex`, non-positive/NaN `marks`, negative counts, `scorePercentage` outside `[0, 100]`, `earnedMarks > totalMarks`, `completed` attempts missing `completedAt` or `proficiencyLevel`, `in-progress` attempts having a non-null `completedAt` or `proficiencyLevel`, `completedAt < startedAt`, and count mismatch (`correctCount + incorrectCount + unansweredCount !== totalQuestions` when completed).
+- **Enforced in Checkpoint 5–6 Service/Controller Layer:**
+  - Binding `user` exclusively from `req.user._id`.
+  - Filtering active questions and populating snapshots on start.
+  - Computing authoritative marks, counts, percentage, and proficiency level on submit.
+  - Preventing `completed -> in-progress` transitions and double submissions (`409 Conflict`).
+
+#### 5. User Isolation & Verified Compound Indexes
+MongoDB collection `assessmentattempts` verified via `syncIndexes()` + `collection.indexes()` (**4 indexes exact**):
+1. `_id_` (primary key)
+2. `user_1_createdAt_-1` (`{ user: 1, createdAt: -1 }`) — User's recent attempt pagination.
+3. `user_1_status_1_completedAt_-1` (`{ user: 1, status: 1, completedAt: -1 }`) — Completed attempt history & analytics queries.
+4. `user_1_category_1_status_1` (`{ user: 1, category: 1, status: 1 }`) — Category + status filtered attempt queries.
+
+*(No redundant single-field `user` index was added because `user: 1` is the leftmost prefix of all 3 compound indexes.)*
+
+#### 6. Verification & Regression Results
+All checks ran after final Checkpoint 4 changes against local MongoDB (`127.0.0.1:27017/ResuPrep`):
+- **Syntax checks (`node -c`):** Passed (`exit code 0`) for `AssessmentAttempt.js` and `verify_assessment_attempt_model.js`.
+- **Checkpoint 4 Suite (`npm --prefix backend run test:assessment-attempt`):** **35/35 PASSED** (0 failed) covering schema validation (Tests 01–20), persistence & `select: false` answer security (Tests 21–28), User A / User B isolation (Tests 29–31), and exact index verification (Tests 32–35).
+- **Checkpoint 3 Regression (`npm --prefix backend run test:assessment-bank`):** **35/35 PASSED** (0 failed; `120` seeded questions intact).
+- **Phase 5 Full Regression (`npm --prefix backend run test:phase5:full`):** **7/7 suites, 204/204 assertions PASSED** (0 failed, 0 skipped).
+- **Phase 1–4 Regressions:** `verify_phase1_complete.js` (Tests 1–7 passed), `verify_phase2_checkpoint7.js` (**14/14 PASSED**), `verify_phase3_full_checkpoint8.js` (**30/30 PASSED**), `verify_phase4_checkpoint9.js` (**16/16 PASSED**). *(OpenAI integration calls triggered deterministic backend fallbacks due to `gpt-3.5-turbo` deprecation `404` on the configured key.)*
+- **Frontend Production Build (`npm run build` in `frontend/`):** Passed (`✓ 826 modules transformed`, `✓ built in 9.76s`, exit code 0).
+
+#### 7. Known Limitations & Next Checkpoint Handoff
+- Model-level guards prevent malformed attempts and score range errors, while state-transition locks (`completed -> in-progress`) and authoritative answer grading await the Checkpoint 5–6 assessment service and REST APIs.
+- **Phase 6 Progress Status:** Checkpoint 1 **Completed**, Checkpoint 2 **Completed (Design Only)**, Checkpoint 3 **Completed**, Checkpoint 4 **Completed**, Checkpoint 5 **Pending**, Phase 6 Overall Status **In Progress**.
 
 
 
