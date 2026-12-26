@@ -11,6 +11,7 @@
     "seed:assessments": "node scripts/seed_assessments.js",
     "test:job-model-seed": "node scripts/verify_job_model_checkpoint3.js",
     "test:assessment-bank": "node scripts/verify_assessment_question_bank.js",
+    "test:assessment-attempt": "node scripts/verify_assessment_attempt_model.js",
     "test:job-matcher": "node scripts/verify_job_matcher_checkpoint4.js",
     "test:job-api": "node scripts/verify_job_api_checkpoint5.js",
     "test:job-api-service": "node scripts/verify_job_api_service_checkpoint6.js",
