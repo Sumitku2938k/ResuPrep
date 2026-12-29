@@ -3540,7 +3540,8 @@ flowchart TD
 - **Checkpoint 2:** Assessment Architecture & API Contract Design — **Completed (Design Only)**
 - **Checkpoint 3:** Question Bank Model & Seed Data — **Completed**
 - **Checkpoint 4:** Assessment Attempt Model — **Completed**
-- **Checkpoint 5 onward:** Server Scoring, APIs, Frontend Service & UI Integration — **Pending**
+- **Checkpoint 5:** Assessment Service & Scoring Engine — **Completed**
+- **Checkpoint 6 onward:** REST APIs, Frontend Service & UI Integration — **Pending**
 - **Phase 6 Overall Status:** **In Progress**
 
 ---
@@ -3619,7 +3620,7 @@ All checks ran after final Checkpoint 3 edits against local MongoDB (`127.0.0.1:
 #### 8. Known Limitations & Next Checkpoint Handoff
 - Only `mcq-single` questions (4 options each) are seeded and active in Checkpoint 3; `mcq-multiple` and `true-false` remain schema-ready extensions for future releases.
 - Legacy hardcoded `questionBank` in `frontend/src/pages/Assessment.jsx` remains intact until Phase 6 frontend API integration in subsequent checkpoints.
-- **Phase 6 Progress Status:** Checkpoint 1 **Completed**, Checkpoint 2 **Completed (Design Only)**, Checkpoint 3 **Completed**, Checkpoint 4 **Completed**, Checkpoint 5 **Pending**, Phase 6 Overall Status **In Progress**.
+- **Phase 6 Progress Status:** Checkpoint 1 **Completed**, Checkpoint 2 **Completed (Design Only)**, Checkpoint 3 **Completed**, Checkpoint 4 **Pending**, Phase 6 Overall Status **In Progress**.
 
 ---
 
@@ -3685,7 +3686,66 @@ All checks ran after final Checkpoint 4 changes against local MongoDB (`127.0.0.
 
 #### 7. Known Limitations & Next Checkpoint Handoff
 - Model-level guards prevent malformed attempts and score range errors, while state-transition locks (`completed -> in-progress`) and authoritative answer grading await the Checkpoint 5–6 assessment service and REST APIs.
-- **Phase 6 Progress Status:** Checkpoint 1 **Completed**, Checkpoint 2 **Completed (Design Only)**, Checkpoint 3 **Completed**, Checkpoint 4 **Completed**, Checkpoint 5 **Pending**, Phase 6 Overall Status **In Progress**.
+- **Phase 6 Progress Status:** Checkpoint 1 **Completed**, Checkpoint 2 **Completed (Design Only)**, Checkpoint 3 **Completed**, Checkpoint 4 **Completed**, Checkpoint 5 **Completed**, Checkpoint 6 **Pending**, Phase 6 Overall Status **In Progress**.
+
+---
+
+### Phase 6 — Checkpoint 5: Assessment Service & Scoring Engine
+
+#### 1. Service Architecture & Exported Functions
+Implemented pure business-logic service in `backend/src/services/assessment.service.js` with zero Express HTTP (`req`/`res`) coupling and zero direct frontend/AI dependencies:
+- **Exports:**
+  - `startAssessment({ userId, category, difficulty = 'mixed', questionCount = 5 })`
+  - `submitAssessment({ attemptId, userId, answers, durationSeconds })`
+  - `selectQuestions({ category, difficulty = 'mixed', questionCount = 5 })`
+  - `calculateProficiencyLevel(scorePercentage)`
+  - `calculateTopicBreakdown(evaluatedQuestions)`
+  - `generateWeakTopicRecommendations(topicBreakdown, category)`
+  - `AssessmentServiceError`, `ASSESSMENT_CATEGORIES`, `DEFAULT_QUESTION_COUNT` (`5`), `MIN_QUESTION_COUNT` (`1`), `MAX_QUESTION_COUNT` (`20`), `WEAK_TOPIC_THRESHOLD` (`70`), `WEAK_TOPIC_SKIPPED_THRESHOLD` (`80`).
+- **Files Created & Modified:**
+  - **Created:** `backend/src/services/assessment.service.js`
+  - **Created:** `backend/scripts/verify_assessment_service.js`
+  - **Modified:** `backend/package.json` (added `"test:assessment-service": "node scripts/verify_assessment_service.js"`)
+  - **Untouched:** `AssessmentQuestion.js`, `AssessmentAttempt.js`, controllers, routes, `frontend/src/pages/Assessment.jsx`, and all Phase 1–5 source files.
+
+#### 2. Question Selection & Mixed-Difficulty Strategy
+- Queries `AssessmentQuestion` strictly matching `isActive: true`, `questionType: 'mcq-single'`, and exact validated `category` slug.
+- Validates `questionCount` as integer `1..20` (default `5`), caps cleanly to available active questions without fabrication when bank availability is smaller than requested, and throws `AssessmentServiceError` (`404 NO_QUESTIONS_FOUND`) when `0` active matching questions exist.
+- **Single Difficulty (`easy | medium | hard`):** Uses server-side MongoDB aggregation `$match` + `$sample` followed by ID deduplication without loading the entire question bank into memory.
+- **Mixed Difficulty (`mixed`):** Aggregates per-difficulty active counts (`$group` by `$difficulty`), filters non-empty buckets, shuffles bucket order, allocates quotas round-robin up to `Math.min(questionCount, totalAvailable)`, samples each bucket in parallel with `$sample`, deduplicates, and Fisher-Yates shuffles the merged selection.
+
+#### 3. Start-Attempt Lifecycle & DTO Protection
+- Validates `userId` (`24`-hex ObjectId), selects active questions, validates trusted answer keys (`correctOptionIndex`) and `explanation`, sums `totalMarks`, and creates an `in-progress` `AssessmentAttempt` owned by `userId` with immutable question snapshots.
+- Returns an explicitly mapped DTO (`attemptId`, `category`, `categoryName`, `difficulty`, `status`, `totalQuestions`, `totalMarks`, `startedAt`, and safe `questions[]` containing only `{ questionId, prompt, options, topic, difficulty, marks }`) — omitting `user`, `correctOptionIndex`, `correctOptionIndexes`, `explanation`, and `isCorrect`.
+
+#### 4. Submission Contract, Scoring & Proficiency Thresholds
+- **Submission Contract:** `submitAssessment({ attemptId, userId, answers, durationSeconds })` expects `answers` as an array of `{ questionId, selectedOptionIndex }` (`selectedOptionIndex` must be integer `0..optionsSnapshot.length - 1` or explicit `null` for unanswered; omitted questions in partial submissions also count as unanswered). Duplicate `questionId`s, unknown/foreign `questionId`s, malformed answer objects, negative/non-integer/out-of-bounds option indexes, and invalid durations are rejected with HTTP `400`. Any client-supplied score, marks, count, `isCorrect`, or `userId` overrides are ignored.
+- **Authoritative Answer Key Resolution:** Fetches live `AssessmentQuestion` records (`select('+correctOptionIndex +explanation isActive options')`). Uses the live question bank key when active and `options` match the attempt's `optionsSnapshot`; otherwise falls back safely to the attempt's server-stored `correctOptionIndex` and `explanation` snapshot when retired or edited post-start.
+- **Weighted Formula & Invariants:**
+  - `scorePercentage = totalMarks > 0 ? Math.min(100, Math.max(0, Math.round(((earnedMarks / totalMarks) * 100) * 100) / 100)) : 0` (up to 2 decimal precision; safely handles zero `totalMarks`).
+  - Enforces `correctCount + incorrectCount + unansweredCount === totalQuestions` and credits question-specific `marks` (`> 0`).
+  - **Proficiency Thresholds:** `Expert` (`scorePercentage >= 80`), `Proficient` (`60 <= scorePercentage < 80`), `Beginner` (`scorePercentage < 60`).
+
+#### 5. Topic-Wise Performance & Weak-Topic Recommendations
+- `calculateTopicBreakdown` aggregates per `topicSnapshot` strictly from evaluated snapshots (`topic`, `totalQuestions`, `correctCount`, `incorrectCount`, `unansweredCount`, `earnedMarks`, `totalMarks`, `percentage`), sorted deterministically (`percentage` ascending, `unansweredCount` descending, `topic` alphabetical).
+- `generateWeakTopicRecommendations` flags weak topics deterministically where `percentage < 70` **OR** `(unansweredCount > 0 && percentage < 80)`, assigning `'high'` priority when `percentage < 50` or all questions in the topic were left unanswered, and `'medium'` otherwise. When no weak topics exist, returns `recommendations: []` and `recommendationSummary.status = 'no-weak-topics'` without fabricating items or calling external AI.
+
+#### 6. Error Handling & Concurrency Protection
+- `AssessmentServiceError` maps validation errors (`400`), missing/cross-user attempts (`404` IDOR-safe query `{ _id: attemptId, user: userId }`), missing questions (`404`), duplicate/concurrent submissions (`409 ATTEMPT_ALREADY_COMPLETED`), and corrupted keys (`500`) without leaking answer keys.
+- Submission transitions `'in-progress'` → `'completed'` via atomic `AssessmentAttempt.findOneAndUpdate({ _id: validAttemptId, user: validUserId, status: 'in-progress' }, { $set: ... }, { new: true, runValidators: true })`, guaranteeing single-winner concurrency safety without requiring a MongoDB replica-set transaction.
+
+#### 7. Verification & Regression Results
+All checks passed cleanly against local MongoDB (`127.0.0.1:27017/ResuPrep`):
+- **Syntax checks (`node -c`):** Passed (`exit code 0`) for `assessment.service.js` and `verify_assessment_service.js`.
+- **Checkpoint 5 Suite (`npm --prefix backend run test:assessment-service`):** **45/45 PASSED** (`0` failed) verifying question selection (01–11), start attempt & DTO security (12–20), weighted scoring, partial submissions, validation & tamper resistance (21–32), topic breakdown & deterministic weak-topic recommendations (33–38), double-submit rejection, `Promise.allSettled` concurrent submission safety, post-edit snapshot immunity, review explanations, and user isolation (39–45). Temporary test records were cleaned up cleanly (`120` seeded questions intact).
+- **Checkpoint 3 & 4 Regressions:** `test:assessment-bank` (**35/35 PASSED**), `test:assessment-attempt` (**35/35 PASSED**).
+- **Phase 5 Full Regression (`npm --prefix backend run test:phase5:full`):** **7/7 suites, 204/204 assertions PASSED** (`0` failed, `0` skipped).
+- **Phase 1–4 Regressions:** `verify_phase1_complete.js` (Tests 1–7 passed), `verify_phase2_checkpoint7.js` (**14/14 PASSED**), `verify_phase3_full_checkpoint8.js` (**30/30 PASSED**), `verify_phase4_checkpoint9.js` (**16/16 PASSED**). *(OpenAI integration calls exercised deterministic fallbacks due to HTTP 404 on deprecated `gpt-3.5-turbo` for the configured API key.)*
+- **Frontend Production Build (`npm run build` in `frontend/`):** Passed (`✓ 826 modules transformed`, `✓ built in 26.30s`, exit code 0).
+
+#### 8. Known Limitations & Handoff to Checkpoint 6
+- REST controllers, route mounting (`/api/v1/assessments/*`), Joi HTTP request validators, history pagination/deletion endpoints, user analytics aggregation, and frontend integration remain for Checkpoint 6+.
+- **Phase 6 Progress Status:** Checkpoint 1 **Completed**, Checkpoint 2 **Completed (Design Only)**, Checkpoint 3 **Completed**, Checkpoint 4 **Completed**, Checkpoint 5 **Completed**, Checkpoint 6 **Pending**, Phase 6 Overall Status **In Progress**.
 
 
 
