@@ -1,4 +1,9 @@
 const Joi = require('joi');
+const AssessmentQuestion = require('../models/AssessmentQuestion');
+const AssessmentAttempt = require('../models/AssessmentAttempt');
+
+const { APPROVED_CATEGORIES } = AssessmentQuestion;
+const { APPROVED_ATTEMPT_DIFFICULTIES } = AssessmentAttempt;
 
 const signupSchema = Joi.object({
   name: Joi.string().trim().min(2).max(50).required(),
@@ -138,6 +143,104 @@ const matchPastedJdSchema = Joi.object({
   jobTitle: Joi.string().trim().max(150).allow('').default('Custom Job Description'),
 });
 
+const assessmentIdParamSchema = Joi.object({
+  id: Joi.string()
+    .regex(/^[0-9a-fA-F]{24}$/)
+    .required()
+    .messages({
+      'string.pattern.base': 'Invalid assessment ID format',
+      'any.required': 'Assessment ID is required',
+    }),
+});
+
+const startAssessmentSchema = Joi.object({
+  category: Joi.string()
+    .trim()
+    .lowercase()
+    .valid(...APPROVED_CATEGORIES)
+    .required()
+    .messages({
+      'any.only': 'Invalid assessment category',
+      'any.required': 'category is required',
+    }),
+  difficulty: Joi.string()
+    .trim()
+    .lowercase()
+    .valid(...APPROVED_ATTEMPT_DIFFICULTIES)
+    .default('mixed')
+    .messages({
+      'any.only': 'difficulty must be easy, medium, hard, or mixed',
+    }),
+  questionCount: Joi.number()
+    .integer()
+    .min(1)
+    .max(20)
+    .strict()
+    .default(5)
+    .messages({
+      'number.base': 'questionCount must be an integer between 1 and 20',
+      'number.integer': 'questionCount must be an integer between 1 and 20',
+      'number.min': 'questionCount must be at least 1',
+      'number.max': 'questionCount cannot exceed 20',
+    }),
+});
+
+const submitAssessmentSchema = Joi.object({
+  answers: Joi.array()
+    .items(
+      Joi.object({
+        questionId: Joi.string()
+          .trim()
+          .regex(/^[0-9a-fA-F]{24}$/)
+          .required()
+          .messages({
+            'string.pattern.base': 'Invalid questionId format',
+            'any.required': 'questionId is required',
+          }),
+        selectedOptionIndex: Joi.number()
+          .integer()
+          .min(0)
+          .max(5)
+          .strict()
+          .allow(null)
+          .required()
+          .messages({
+            'number.base': 'selectedOptionIndex must be an integer or null',
+            'number.integer': 'selectedOptionIndex must be an integer or null',
+            'number.min': 'selectedOptionIndex must be non-negative',
+            'number.max': 'selectedOptionIndex exceeds maximum allowed options',
+            'any.required': 'selectedOptionIndex is required (integer index or null)',
+          }),
+      })
+    )
+    .required()
+    .messages({
+      'array.base': 'answers must be an array',
+      'any.required': 'answers is required',
+    }),
+  durationSeconds: Joi.number()
+    .integer()
+    .min(0)
+    .max(86400)
+    .strict()
+    .allow(null)
+    .optional()
+    .messages({
+      'number.base': 'durationSeconds must be an integer between 0 and 86400',
+      'number.integer': 'durationSeconds must be an integer',
+      'number.min': 'durationSeconds cannot be negative',
+      'number.max': 'durationSeconds cannot exceed 86400 seconds',
+    }),
+});
+
+const assessmentHistoryQuerySchema = Joi.object({
+  category: Joi.string().trim().lowercase().valid(...APPROVED_CATEGORIES),
+  difficulty: Joi.string().trim().lowercase().valid(...APPROVED_ATTEMPT_DIFFICULTIES),
+  status: Joi.string().trim().lowercase().valid('completed', 'in-progress', 'all').default('completed'),
+  page: Joi.number().integer().min(1).default(1),
+  limit: Joi.number().integer().min(1).max(50).default(10),
+});
+
 module.exports = {
   signupSchema,
   loginSchema,
@@ -149,4 +252,8 @@ module.exports = {
   jobIdParamSchema,
   matchJobSchema,
   matchPastedJdSchema,
+  assessmentIdParamSchema,
+  startAssessmentSchema,
+  submitAssessmentSchema,
+  assessmentHistoryQuerySchema,
 };
